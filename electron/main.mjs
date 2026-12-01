@@ -89,7 +89,8 @@ ipcMain.handle('app:version', () => app.getVersion());
 // Neue Version veröffentlichen: Installer bauen und als GitHub-Release mit Tag "v1.2.0" hochladen.
 // Die App prüft beim Start und zeigt „Update verfügbar“ mit Download-Link für das passende System.
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
-ipcMain.handle('update:check', async () => {
+// Neueste Version bei GitHub abfragen (nur das eigene Repo aus package.json)
+async function latestRelease() {
   const repo = pkg.updateRepo;
   if (!repo || repo.includes('BENUTZERNAME')) return { configured: false, current: app.getVersion() };
   try {
@@ -99,9 +100,94 @@ ipcMain.handle('update:check', async () => {
     const latest = String(rel.tag_name || '').replace(/^v/, '');
     const assets = rel.assets || [];
     const pick = process.platform === 'win32' ? assets.find(a => /\.exe$/i.test(a.name))
-      : assets.find(a => /\.dmg$/i.test(a.name) && a.name.includes(process.arch)) || assets.find(a => /\.dmg$/i.test(a.name));
-    return { configured: true, current: app.getVersion(), latest, available: newer(latest, app.getVersion()), url: pick?.browser_download_url || rel.html_url, notes: rel.body || '' };
+      : assets.find(a => /\.dmg$/i.test(a.name) && a.name.includes(`-${process.arch}.`)) || assets.find(a => /\.dmg$/i.test(a.name) && a.name.includes(process.arch));
+    return { configured: true, current: app.getVersion(), latest, available: newer(latest, app.getVersion()), url: pick?.browser_download_url || rel.html_url,
+      asset: pick ? { url: pick.browser_download_url, name: pick.name, size: pick.size } : null, page: rel.html_url, notes: rel.body || '',
+      canInstall: !!pick && canSelfUpdate() };
   } catch (e) { return { configured: true, error: 'Keine Verbindung zu GitHub', current: app.getVersion() }; }
+}
+ipcMain.handle('update:check', () => latestRelease());
+
+// ---- Selbst-Update: herunterladen, App ersetzen, neu starten ----
+// Mac: Das Programm wird nach dem Beenden durch die neue Version aus dem DMG ersetzt (per kleinem Hilfsskript),
+//      dann neu gestartet. (Das übliche Squirrel-Update bräuchte ein kostenpflichtiges Apple-Zertifikat.)
+// Windows: Das Installationsprogramm läuft unsichtbar (/S) und startet die App danach wieder.
+const macBundle = () => path.resolve(process.execPath, '..', '..', '..'); // …/Finanzzentrale.app
+function canSelfUpdate() {
+  if (!app.isPackaged) return false;
+  if (process.platform === 'win32') return true;
+  if (process.platform !== 'darwin') return false;
+  const b = macBundle();
+  if (!b.endsWith('.app') || b.includes('/AppTranslocation/') || b.startsWith('/Volumes/')) return false;
+  try { fs.accessSync(path.dirname(b), fs.constants.W_OK); fs.accessSync(b, fs.constants.W_OK); return true; } catch { return false; }
+}
+let installing = false;
+ipcMain.handle('update:install', async e => {
+  if (installing) return { ok: false, error: 'Update läuft bereits' };
+  const u = await latestRelease();
+  if (!u.available || !u.asset) return { ok: false, error: u.error || 'Kein Update gefunden' };
+  if (!canSelfUpdate()) return { ok: false, error: 'Automatisches Ersetzen hier nicht möglich', manual: u.url };
+  if (!/^https:\/\/github\.com\//.test(u.asset.url)) return { ok: false, error: 'Unerwartete Download-Adresse' };
+  installing = true;
+  const send = (k, v) => { try { e.sender.send('update:progress', { stage: k, ...v }); } catch { /* Fenster zu */ } };
+  try {
+    // 1) Herunterladen (mit Fortschritt)
+    const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'fz-update-'));
+    const file = path.join(dir, u.asset.name.replace(/[^\w.-]/g, '_'));
+    const r = await net.fetch(u.asset.url, { headers: { 'User-Agent': 'Finanzzentrale-Updater' } });
+    if (!r.ok || !r.body) throw new Error(`Download fehlgeschlagen (${r.status})`);
+    const total = Number(r.headers.get('content-length')) || u.asset.size || 0;
+    const out = fs.createWriteStream(file); let got = 0, lastPct = -1;
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      got += value.length;
+      if (!out.write(Buffer.from(value))) await new Promise(res => out.once('drain', res));
+      const pct = total ? Math.floor(got / total * 100) : 0;
+      if (pct !== lastPct) { lastPct = pct; send('download', { pct }); }
+    }
+    await new Promise((res, rej) => out.end(err => (err ? rej(err) : res())));
+    if (u.asset.size && fs.statSync(file).size !== u.asset.size) throw new Error('Download unvollständig – bitte erneut versuchen.');
+    send('install', {});
+
+    // 2) Austausch vorbereiten und App beenden
+    const { spawn } = await import('node:child_process');
+    if (process.platform === 'darwin') {
+      const script = path.join(dir, 'update.sh');
+      fs.writeFileSync(script, `#!/bin/bash
+# Finanzzentrale-Update: wartet, bis die App beendet ist, ersetzt sie und startet sie neu
+APP="$1"; DMG="$2"; PID="$3"; LOG="$4"
+exec >>"$LOG" 2>&1
+echo "Update $(date): $APP <- $DMG"
+for i in $(seq 1 120); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
+MNT=$(mktemp -d /tmp/fz-mnt-XXXX)
+if ! hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$MNT" "$DMG"; then echo "DMG nicht lesbar"; open "$APP"; exit 1; fi
+SRC=$(ls -d "$MNT"/*.app 2>/dev/null | head -1)
+if [ -z "$SRC" ]; then echo "Keine App im DMG"; hdiutil detach "$MNT" -quiet; open "$APP"; exit 1; fi
+rm -rf "$APP.alt"
+if mv "$APP" "$APP.alt" && ditto "$SRC" "$APP"; then
+  rm -rf "$APP.alt"; echo "ersetzt"
+else
+  echo "Ersetzen fehlgeschlagen – alte Version bleibt"; rm -rf "$APP"; mv "$APP.alt" "$APP"
+fi
+hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
+rmdir "$MNT" 2>/dev/null
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null
+[ -z "$FZ_NO_RELAUNCH" ] && open "$APP"
+rm -f "$DMG"
+`, { mode: 0o755 });
+      spawn('/bin/bash', [script, macBundle(), file, String(process.pid), path.join(app.getPath('logs'), 'update.log')], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      const exe = process.execPath;
+      const cmd = `ping -n 3 127.0.0.1 >nul & "${file}" /S & start "" "${exe}"`;
+      spawn('cmd.exe', ['/d', '/s', '/c', `"${cmd}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
+    }
+    setTimeout(() => { quitting = true; app.quit(); }, 600);
+    return { ok: true };
+  } catch (err) {
+    installing = false;
+    return { ok: false, error: err.message, manual: u.url };
+  }
 });
 
 app.whenReady().then(async () => {

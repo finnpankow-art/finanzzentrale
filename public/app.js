@@ -1409,9 +1409,13 @@ ROUTES.einstellungen = async main => {
   if (window.fzDesktop) window.fzDesktop.checkUpdate().then(u => {
     $('#upd').innerHTML = !u.configured ? `Version ${esc(u.current)} · Update-Quelle (GitHub) noch nicht eingerichtet.`
       : u.error ? `Version ${esc(u.current)} · ${esc(u.error)}`
-      : u.available ? `<b style="color:var(--text)">Version ${esc(u.latest)} ist verfügbar</b> (installiert: ${esc(u.current)})<div class="row" style="margin-top:8px"><button class="sm primary" id="dl">${I('download', 'sm')}Herunterladen</button></div>`
-      : `Version ${esc(u.current)} – du bist auf dem neuesten Stand.`;
-    $('#dl')?.addEventListener('click', () => window.fzDesktop.openExternal(u.url));
+      : u.available ? `<b style="color:var(--text)">Version ${esc(u.latest)} ist verfügbar</b> (installiert: ${esc(u.current)})<div class="row" style="margin-top:8px"><button class="sm primary" id="dl">${I('download', 'sm')}${u.canInstall ? 'Jetzt aktualisieren' : 'Herunterladen'}</button></div>`
+      : `Version ${esc(u.current)} – du bist auf dem neuesten Stand. Neue Versionen werden beim Start angezeigt und mit einem Klick installiert.`;
+    $('#dl')?.addEventListener('click', () => {
+      if (!u.canInstall) return window.fzDesktop.openExternal(u.url);
+      sessionStorage.removeItem('updChecked'); document.querySelectorAll('#updT').forEach(x => x.closest('div[style*="fixed"]')?.remove());
+      checkUpdateBanner().then(() => $('#updDl')?.click());
+    });
   });
 };
 
@@ -1425,9 +1429,27 @@ async function checkUpdateBanner() {
   const d = document.createElement('div');
   d.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:14px;padding:12px 14px 12px 18px;border-radius:14px;background:var(--text);color:var(--bg);box-shadow:0 16px 50px rgba(0,0,0,.35);max-width:calc(100vw - 32px)';
   const notes = String(u.notes || '').split('\n')[0].slice(0, 140);
-  d.innerHTML = `${I('download')}<div style="min-width:0"><b style="font-size:15px">Neue Version ${esc(u.latest)} verfügbar</b><div style="font-size:12.5px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${notes ? esc(notes) : 'Installiert: ' + esc(u.current)}</div></div><button id="updDl" style="background:var(--bg);color:var(--text);border:0;font-weight:600">Jetzt laden</button><button id="updX" title="Später" style="background:transparent;color:var(--bg);border:0;padding:6px">${I('x', 'sm')}</button>`;
+  d.innerHTML = `${I('download')}<div style="min-width:0"><b style="font-size:15px" id="updT">Neue Version ${esc(u.latest)} verfügbar</b><div id="updS" style="font-size:12.5px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${notes ? esc(notes) : 'Installiert: ' + esc(u.current)}</div></div><button id="updDl" style="background:var(--bg);color:var(--text);border:0;font-weight:600">${u.canInstall ? 'Jetzt aktualisieren' : 'Herunterladen'}</button><button id="updX" title="Später" style="background:transparent;color:var(--bg);border:0;padding:6px">${I('x', 'sm')}</button>`;
   document.body.append(d);
-  $('#updDl').onclick = () => window.fzDesktop.openExternal(u.url); $('#updX').onclick = () => d.remove();
+  $('#updDl').onclick = () => (u.canInstall ? runUpdate(u, d) : window.fzDesktop.openExternal(u.url));
+  $('#updX').onclick = () => d.remove();
+}
+// Update selbst einspielen: herunterladen → App schließt sich → neue Version startet
+function runUpdate(u, bar) {
+  const t = $('#updT', bar), s = $('#updS', bar), b = $('#updDl', bar);
+  b.disabled = true; b.textContent = 'Lädt …'; $('#updX', bar).style.display = 'none';
+  t.textContent = `Version ${u.latest} wird geladen …`;
+  window.fzDesktop.onUpdateProgress(p => {
+    if (p.stage === 'download') { b.textContent = `${p.pct} %`; s.textContent = `${Math.round((u.asset?.size || 0) * p.pct / 100 / 1048576)} von ${Math.round((u.asset?.size || 0) / 1048576)} MB`; }
+    if (p.stage === 'install') { t.textContent = 'Wird installiert …'; s.textContent = 'Die Finanzzentrale startet gleich von selbst neu.'; b.textContent = '✓'; }
+  });
+  window.fzDesktop.installUpdate().then(r => {
+    if (r.ok) return;
+    t.textContent = 'Update nicht möglich'; s.textContent = r.error || '';
+    b.disabled = false; $('#updX', bar).style.display = '';
+    if (r.manual) { b.textContent = 'Manuell laden'; b.onclick = () => window.fzDesktop.openExternal(r.manual); }
+    else { b.textContent = 'Erneut versuchen'; b.onclick = () => runUpdate(u, bar); }
+  });
 }
 // Geräte-Abgleich: Kam ein neuer Stand vom anderen Gerät, Ansicht neu laden (nicht, während ein Fenster offen ist)
 let syncSeen, syncTimer;

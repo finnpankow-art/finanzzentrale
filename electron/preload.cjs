@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('fzDesktop', {
   unlockWithTouchId: () => ipcRenderer.invoke('touchid:unlock'),
   pickFolder: title => ipcRenderer.invoke('dialog:folder', title),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateProgress: fn => ipcRenderer.on('update:progress', (_, p) => fn(p)),
   openExternal: url => ipcRenderer.invoke('open:external', url),
   version: () => ipcRenderer.invoke('app:version'),
 });
