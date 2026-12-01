@@ -17,6 +17,7 @@ import { listSubscriptions } from './subscriptions.js';
 import * as fints from './fints.js';
 import * as cloud from './cloud.js';
 import * as dav from './webdav.js';
+import { isSqliteFile, safetyCopy } from './safety.js';
 import * as eb from './enablebanking.js';
 import { closeProfile } from './db.js';
 
@@ -136,7 +137,7 @@ const upload = multer({
 const INBOX = '_Eingang';
 const rel = abs => path.relative(filesDir(), abs).split(path.sep).join('/');
 const absFile = r => { const a = path.resolve(filesDir(), r); if (!a.startsWith(path.resolve(filesDir()) + path.sep)) throw new Error('Ungültiger Pfad'); return a; };
-const safeName = s => String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 50) || 'Beleg';
+const safeName = s => { let n = String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().replace(/^\.+/, '').replace(/[. ]+$/, '').slice(0, 50); if (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(n)) n = '_' + n; return n || 'Beleg'; };
 function moveInto(relPath, dir, base) {
   const src = absFile(relPath), ext = path.extname(src).toLowerCase();
   fs.mkdirSync(path.join(filesDir(), dir), { recursive: true });
@@ -513,6 +514,7 @@ app.get('/api/cloud', (req, res) => res.json({ dir: getSetting('cloud_dir', ''),
 app.put('/api/cloud', (req, res) => {
   const dir = String(req.body.dir || '').trim();
   if (dir && (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory())) return res.status(400).json({ error: 'Ordner nicht gefunden' });
+  const bad = cloud.checkCloudDir(dir); if (bad) return res.status(400).json({ error: bad });
   setSetting('cloud_dir', dir);
   res.json(dir ? cloud.syncNow() : { ok: true });
 });
@@ -521,6 +523,8 @@ app.post('/api/cloud/restore', wrap(async (req, res) => {
   const src = cloud.restoreFrom(String(req.body.dir || getSetting('cloud_dir', '')));
   const dbPath = path.join(profileDir(MAIN_PROFILE), 'finanzen.db');
   const filesRoot = filesDir();
+  if (!isSqliteFile(src.dbFile)) throw new Error('Die Sicherung ist beschädigt oder keine Datenbank – es wurde nichts verändert.');
+  safetyCopy('wiederherstellung');
   closeProfile(MAIN_PROFILE);
   for (const ext of ['', '-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
   fs.copyFileSync(src.dbFile, dbPath);
@@ -548,6 +552,8 @@ app.post('/api/dav/restore', wrap(async (req, res) => {
   const dbPath = path.join(profileDir(MAIN_PROFILE), 'finanzen.db');
   const filesRoot = filesDir();
   const keep = { dav: getSetting('dav', null) };
+  if (!isSqliteFile(src.dbFile)) throw new Error('Die Sicherung ist beschädigt oder keine Datenbank – es wurde nichts verändert.');
+  safetyCopy('wiederherstellung');
   closeProfile(MAIN_PROFILE);
   for (const ext of ['', '-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
   fs.copyFileSync(src.dbFile, dbPath);

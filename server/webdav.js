@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
+import { isSqliteFile, safetyCopy, safeSegment, isInside } from './safety.js';
 import { db, DATA_DIR, filesDir, getSetting, setSetting, profileDir, MAIN_PROFILE, closeProfile, ctxFor } from './db.js';
 
 const passFile = () => path.join(profileDir(MAIN_PROFILE), 'webdav.pass');
@@ -88,7 +89,9 @@ async function list(c, rel) {
     const href = (m[0].match(/<(?:\w+:)?href>([^<]+)</) || [])[1]; if (!href) continue;
     const p = decodeURIComponent(new URL(href, c.url).pathname).replace(/\/+$/, '');
     if (p === decodeURIComponent(self)) continue;
-    out.push({ name: p.split('/').pop(), dir: /<(?:\w+:)?collection\s*\/?>/.test(m[0]) });
+    const name = p.split('/').pop();
+    if (!safeSegment(name)) continue; // seltsame Namen vom Server ignorieren (Schutz vor ../ usw.)
+    out.push({ name, dir: /<(?:\w+:)?collection\s*\/?>/.test(m[0]) });
   }
   return out;
 }
@@ -169,6 +172,7 @@ async function reconcile(c, state, pull) {
     if (L.has(f) || f in state) continue;
     const r = check(await request(c, 'GET', `Finanzzentrale/Belege/${f}`), 'Herunterladen');
     const p = path.join(root, ...f.split('/'));
+    if (!isInside(p, root) || p === path.resolve(root)) continue;
     fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, r.body);
     state[f] = sigOf(p); pulled++;
   }
@@ -225,7 +229,9 @@ export async function download() {
   const pull = async rel => {
     for (const e of await list(c, `Finanzzentrale/Belege/${rel}`)) {
       const r = rel + e.name + (e.dir ? '/' : '');
-      if (e.dir) await pull(r); else await get(`Finanzzentrale/Belege/${r}`, path.join(tmp, 'Belege', ...r.split('/')));
+      const dst = path.join(tmp, 'Belege', ...r.split('/'));
+      if (!isInside(dst, path.join(tmp, 'Belege'))) continue;
+      if (e.dir) await pull(r); else await get(`Finanzzentrale/Belege/${r}`, dst);
     }
   };
   await pull('').catch(() => {});
@@ -331,7 +337,7 @@ async function devSync() {
 
 function saveConflictCopy() {
   const dir = path.join(DATA_DIR, 'Konflikte'); fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `finanzen-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.db`);
+  const file = path.join(dir, `finanzen-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${Math.random().toString(36).slice(2, 6)}.db`);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   return file;
 }
@@ -340,6 +346,8 @@ async function pullDb(c, remote) {
   const r = check(await request(c, 'GET', `Finanzzentrale/Sync/${remote.db}`), 'Stand laden');
   const tmp = path.join(os.tmpdir(), `fz-neu-${process.pid}.db`);
   fs.writeFileSync(tmp, r.body);
+  if (!isSqliteFile(tmp)) { fs.rmSync(tmp, { force: true }); throw new Error('Der Stand auf dem NAS ist beschädigt – es wurde nichts übernommen.'); }
+  safetyCopy('abgleich');
   // Gerätebezogene Einstellungen merken
   const keep = db.prepare(`SELECT key, value FROM settings WHERE key IN (${LOCAL_KEYS.map(() => '?').join(',')})`).all(...LOCAL_KEYS);
   const dbPath = path.join(profileDir(MAIN_PROFILE), 'finanzen.db');

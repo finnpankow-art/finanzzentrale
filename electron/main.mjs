@@ -184,11 +184,20 @@ MNT=$(mktemp -d /tmp/fz-mnt-XXXX)
 if ! hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$MNT" "$DMG"; then echo "DMG nicht lesbar"; open "$APP"; exit 1; fi
 SRC=$(ls -d "$MNT"/*.app 2>/dev/null | head -1)
 if [ -z "$SRC" ]; then echo "Keine App im DMG"; hdiutil detach "$MNT" -quiet; open "$APP"; exit 1; fi
+# Sicherheitsprüfungen: richtige App (Kennung) und intakte Signatur – sonst nichts anfassen
+case "$APP" in *.app) ;; *) echo "Unerwarteter Pfad"; hdiutil detach "$MNT" -quiet; exit 1;; esac
+NEWID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$SRC/Contents/Info.plist" 2>/dev/null)
+if [ "$NEWID" != "de.finanzzentrale.app" ] || ! codesign --verify --deep "$SRC" 2>/dev/null; then
+  echo "Update-Datei ungültig ($NEWID) – alte Version bleibt"; hdiutil detach "$MNT" -quiet; open "$APP"; exit 1
+fi
 rm -rf "$APP.alt"
-if mv "$APP" "$APP.alt" && ditto "$SRC" "$APP"; then
+if ! mv "$APP" "$APP.alt"; then
+  echo "Alte Version ließ sich nicht verschieben – nichts verändert"; hdiutil detach "$MNT" -quiet; open "$APP"; exit 1
+fi
+if ditto "$SRC" "$APP"; then
   rm -rf "$APP.alt"; echo "ersetzt"
 else
-  echo "Ersetzen fehlgeschlagen – alte Version bleibt"; rm -rf "$APP"; mv "$APP.alt" "$APP"
+  echo "Kopieren fehlgeschlagen – alte Version wird zurückgelegt"; rm -rf "$APP"; mv "$APP.alt" "$APP"
 fi
 hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
 rmdir "$MNT" 2>/dev/null
@@ -219,6 +228,11 @@ rm -f "$DMG"
 });
 
 app.whenReady().then(async () => {
+  // Reste früherer Updates (heruntergeladene Installer) aus dem Temp-Ordner entfernen
+  try {
+    const tmp = app.getPath('temp');
+    for (const d of fs.readdirSync(tmp)) if (/^fz-update-/.test(d)) fs.rmSync(path.join(tmp, d), { recursive: true, force: true });
+  } catch { /* egal */ }
   try {
     server = await import('../server/index.js');
     let res;

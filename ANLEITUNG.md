@@ -58,6 +58,8 @@ Belege landen automatisch im Ordner des **Steuerjahres**; eigene Ordner kannst d
 
 **Mehrere eigene Geräte abgleichen:** Im selben Kasten „Geräte über das NAS abgleichen“ einschalten – auf jedem Gerät. Das erste Gerät lädt seinen Stand hoch, weitere Geräte übernehmen ihn (ihr bisheriger Stand wird als Kopie in `Finanzzentrale/Konflikte` aufgehoben). Danach landen Änderungen nach wenigen Sekunden auf den anderen Geräten, sobald sie das NAS erreichen. Ändern zwei Geräte fast gleichzeitig etwas, gilt der neuere Stand; der andere wird als Kopie aufgehoben und die App weist darauf hin. Gedacht für **eine Person mit mehreren Geräten** – jede Person nutzt ihren eigenen Ordner/NAS-Zugang.
 
+**Schutz vor Datenverlust:** Bevor die App ihre Datenbank ersetzt (Wiederherstellen, Abgleich mit dem NAS), legt sie automatisch eine Kopie des bisherigen Stands in `Finanzzentrale/Sicherheitskopien` ab (die letzten 10). Beschädigte Sicherungen werden erkannt und nicht übernommen. In der Cloud löscht die App nur in ihrem eigenen Spiegelordner, nie fremde Dateien.
+
 ## Für Entwickler
 
 - Ohne Installer starten: `npm install`, dann `npm start` (Browser) oder `npm run app` (Fenster).

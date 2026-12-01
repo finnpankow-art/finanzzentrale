@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as dav from './webdav.js';
+import { isInside } from './safety.js';
 import { db, DATA_DIR, filesDir, getSetting, setSetting, MAIN_PROFILE, profileDir, runAs } from './db.js';
 
 const HOME = os.homedir();
@@ -31,8 +32,24 @@ export function cloudCandidates() {
 }
 
 const target = () => { const d = getSetting('cloud_dir', ''); return d ? path.join(d, 'Finanzzentrale') : null; };
+const MARKER = '.finanzzentrale-spiegel';
 
-function mirror(src, dst) {
+// Darf dieser Ordner als Cloud-Ziel benutzt werden? (nie der eigene Datenordner oder ein Ordner darüber/darin)
+export function checkCloudDir(dir) {
+  if (!dir) return null;
+  const t = path.join(dir, 'Finanzzentrale');
+  if (isInside(t, DATA_DIR) || isInside(DATA_DIR, t)) return 'Dieser Ordner enthält den Datenordner der App selbst – bitte einen Ordner in deiner Cloud wählen (z. B. iCloud Drive).';
+  return null;
+}
+// Gehört der Zielordner uns? Nur dann dürfen dort Dateien gelöscht werden.
+function ownsTarget(t) {
+  if (!fs.existsSync(t)) return true;
+  if (fs.existsSync(path.join(t, MARKER))) return true;
+  if (fs.readdirSync(t).filter(f => !f.startsWith('.')).length === 0) return true;
+  try { return fs.readFileSync(path.join(t, 'LIESMICH.txt'), 'utf8').startsWith('Spiegel der Finanzzentrale'); } catch { return false; }
+}
+
+function mirror(src, dst, allowDelete) {
   let copied = 0, removed = 0;
   fs.mkdirSync(dst, { recursive: true });
   const seen = new Set();
@@ -40,12 +57,12 @@ function mirror(src, dst) {
     if (e.name.startsWith('.') || e.name === '_Eingang') continue;
     seen.add(e.name);
     const s = path.join(src, e.name), t = path.join(dst, e.name);
-    if (e.isDirectory()) { const r = mirror(s, t); copied += r.copied; removed += r.removed; continue; }
+    if (e.isDirectory()) { const r = mirror(s, t, allowDelete); copied += r.copied; removed += r.removed; continue; }
     const ss = fs.statSync(s), ts = fs.existsSync(t) ? fs.statSync(t) : null;
     if (!ts || ts.size !== ss.size || ts.mtimeMs < ss.mtimeMs) { fs.copyFileSync(s, t); fs.utimesSync(t, ss.atime, ss.mtime); copied++; }
   }
-  // In der App gelöschte / umbenannte Dateien auch im Spiegel entfernen (Datensicherungen bleiben erhalten)
-  for (const e of fs.readdirSync(dst, { withFileTypes: true })) {
+  // In der App gelöschte / umbenannte Dateien auch im Spiegel entfernen – nur in unserem eigenen Spiegelordner
+  if (allowDelete) for (const e of fs.readdirSync(dst, { withFileTypes: true })) {
     if (seen.has(e.name) || e.name.startsWith('.')) continue;
     fs.rmSync(path.join(dst, e.name), { recursive: true, force: true }); removed++;
   }
@@ -55,8 +72,13 @@ function mirror(src, dst) {
 export function syncNow() {
   const t = target();
   if (!t) return { ok: false, error: 'Kein Cloud-Ordner gewählt' };
+  const bad = checkCloudDir(getSetting('cloud_dir', ''));
+  if (bad) return { ok: false, error: bad };
   try {
-    const r = mirror(filesDir(), path.join(t, 'Belege'));
+    const own = ownsTarget(t);
+    fs.mkdirSync(t, { recursive: true });
+    if (own) fs.writeFileSync(path.join(t, MARKER), 'Von der Finanzzentrale angelegter Spiegel. Bitte nicht löschen.\n');
+    const r = mirror(filesDir(), path.join(t, 'Belege'), own);
     // Tägliche Datensicherung der Datenbank (konsistente Kopie), die letzten 30 behalten
     const bdir = path.join(t, 'Datensicherung'); fs.mkdirSync(bdir, { recursive: true });
     const file = path.join(bdir, `finanzen-${new Date().toISOString().slice(0, 10)}.db`);
