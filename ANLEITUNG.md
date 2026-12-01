@@ -1,0 +1,62 @@
+# Finanzzentrale – Anleitung
+
+Kostenlose, lokale Finanzverwaltung für Privatleute und Selbstständige. **Keine Cloud**: Alle Daten liegen auf deinem Rechner im Ordner `Finanzzentrale` in deinem Benutzerordner.
+
+## Installieren
+
+Die fertigen Installer liegen im Ordner `dist/`:
+
+| Rechner | Datei |
+|---|---|
+| Windows | `Finanzzentrale-Setup-1.0.0.exe` |
+| Mac mit Apple-Chip (M1–M4) | `Finanzzentrale-1.0.0-arm64.dmg` |
+| Mac mit Intel-Chip | `Finanzzentrale-1.0.0-x64.dmg` |
+
+**Windows:** Setup starten. Weil die App nicht kostenpflichtig signiert ist, zeigt Windows evtl. „Der Computer wurde durch Windows geschützt“ → **Weitere Informationen → Trotzdem ausführen**. Beim ersten Start fragt die Firewall → **Private Netzwerke zulassen** (nötig für den Handy-Scanner).
+
+**Mac:** DMG öffnen, Finanzzentrale in „Programme“ ziehen. Beim ersten Öffnen: **Rechtsklick auf die App → Öffnen → Öffnen**. Falls macOS meldet, die App sei „beschädigt“ (passiert bei Dateien aus dem Internet/AirDrop), einmal im Terminal ausführen:
+
+    xattr -cr /Applications/Finanzzentrale.app
+
+Danach fragt macOS, ob eingehende Verbindungen erlaubt sind → **Erlauben** (für den Handy-Scanner).
+
+## Erster Start
+
+Beim ersten Öffnen legst du dein Profil an: Name, E-Mail, Passwort. Danach siehst du einmalig einen **Wiederherstellungscode** – notieren! Damit kannst du ein neues Passwort setzen, falls du es vergisst. Ab dann genügt beim Start dein Passwort.
+
+Jeder Rechner hat sein eigenes Profil und seine eigenen Daten (z. B. du auf deinem PC, dein Vater auf seinem).
+
+Schließt du das Fenster, läuft die App im Hintergrund weiter (Symbol in der Menüleiste bzw. Taskleiste), damit das Handy scannen kann. Beenden über dieses Symbol.
+
+## Handy als Scanner
+
+1. Handy ins **selbe WLAN** wie den Rechner.
+2. In der App: *Einstellungen → Handy als Scanner verbinden* → QR-Code scannen.
+3. Mit deinem Passwort anmelden. Tipp: „Zum Home-Bildschirm hinzufügen“ – dann ist der Scanner wie eine App.
+
+Im Scanner: Rechnung fotografieren → die Ecken werden automatisch erkannt und das Bild gerade gerückt (Modus Dokument / Graustufen / Farbe) → weitere Seiten möglich → **Als PDF speichern**. Das PDF wird erkannt (Händler, Datum, Betrag, USt) und im passenden Steuerjahr abgelegt. Von dort aus geht auch der **Zählerstand** fürs E-Auto.
+
+## Umsätze & Rechnungen selbst eintragen
+
+Über **＋ Neu** (Übersicht) oder im Scanner:
+- **Umsatz eintragen:** Einnahme oder Ausgabe, z. B. Bargeld, oder solange noch keine Bank verbunden ist.
+- **Rechnung eintragen:** eigene Rechnungen an Kunden (Einnahmen) oder erhaltene Rechnungen – mit Rechnungsnummer, USt, Fälligkeit und Status *offen/bezahlt*. Offene Rechnungen zeigt die Übersicht an.
+
+## Bank live verbinden (später)
+
+Die App spricht per FinTS/HBCI direkt mit deiner Bank – nur Lesezugriff. Dafür einmalig kostenlos registrieren: https://www.fints.org/de/hersteller/produktregistrierung – die Produkt-ID dann unter *Einstellungen* eintragen und unter *Konten & Bank → Bank verbinden* einrichten. Alternativ: Kontoauszug als CSV/CAMT/MT940 importieren.
+
+## Belege & Steuer
+
+Belege landen automatisch im Ordner des **Steuerjahres**; eigene Ordner kannst du anlegen. **„Export fürs Finanzamt“** erzeugt eine ZIP mit allen Belegen, Belegliste (CSV), E-Auto-Ladeprotokoll mit Fotos und Zusammenfassung.
+
+## Datensicherung
+
+*Einstellungen → Backup herunterladen* – oder den Ordner `Finanzzentrale` in deinem Benutzerordner kopieren.
+
+## Für Entwickler
+
+- Ohne Installer starten: `npm install`, dann `npm start` (Browser) oder `npm run app` (Fenster).
+- Installer neu bauen: `npm run dist:mac` bzw. `npm run dist:win`.
+
+*Die App ersetzt keine Steuerberatung. Bitte erkannte Werte vor der Abgabe prüfen.*

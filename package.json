@@ -1,0 +1,111 @@
+{
+  "name": "finanzzentrale",
+  "version": "1.2.1",
+  "description": "Lokale Finanzverwaltung für Privatleute und Selbstständige",
+  "main": "electron/main.mjs",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "app": "electron .",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "release": "bash release.sh"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "express": "^5.3.0",
+    "jimp": "^2.2.2",
+    "lib-fints": "^1.5.3",
+    "multer": "^2.5.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "qrcode": "^1.5.4",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "author": {
+    "name": "Finanzzentrale"
+  },
+  "build": {
+    "appId": "de.finanzzentrale.app",
+    "productName": "Finanzzentrale",
+    "copyright": "Finanzzentrale",
+    "asar": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "server/**",
+      "public/**",
+      "electron/**",
+      "tessdata/**",
+      "build/icon.png",
+      "build/tray*.png",
+      "package.json",
+      "!**/*.map",
+      "!**/*.d.ts",
+      "!**/{README,CHANGELOG,HISTORY}*",
+      "!node_modules/@napi-rs/**",
+      "!node_modules/pdfjs-dist/{build,web,image_decoders,types}/**",
+      "!node_modules/pdfjs-dist/legacy/{web,image_decoders}/**",
+      "!node_modules/pdf-lib/{dist,src,ts3.4,es}/**",
+      "!node_modules/electron/**"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.finance",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "title": "Finanzzentrale",
+      "artifactName": "Finanzzentrale-${version}-Mac-${arch}.dmg"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Finanzzentrale-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Finanzzentrale",
+      "language": "1031",
+      "runAfterFinish": true
+    }
+  },
+  "updateRepo": "finnpankow-art/finanzzentrale",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/finnpankow-art/finanzzentrale.git"
+  },
+  "private": true
+}
