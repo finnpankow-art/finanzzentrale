@@ -16,6 +16,22 @@ app.on('second-instance', () => showWindow());
 // Eigene, nicht gespeicherte Sitzung fürs Fenster: Bei jedem Programmstart muss entsperrt werden
 // (Passwort oder Touch ID). Das Handy bleibt davon unberührt.
 const PARTITION = 'fz-fenster';
+// Wurde die App gerade aktualisiert? (Mac: --nach-update, Windows: Datei-Merker,
+// außerdem: Versionsnummer anders als beim letzten Start – greift auch bei Updates aus älteren Versionen)
+const JUST_UPDATED = (() => {
+  let hit = process.argv.includes('--nach-update');
+  try {
+    const ud = app.getPath('userData'); fs.mkdirSync(ud, { recursive: true });
+    const f = path.join(ud, 'nach-update'); if (fs.existsSync(f)) { fs.rmSync(f); hit = true; }
+    const vf = path.join(ud, 'letzte-version'), prev = fs.existsSync(vf) ? fs.readFileSync(vf, 'utf8').trim() : '';
+    if (app.isPackaged && prev && prev !== app.getVersion()) hit = true;
+    if (app.isPackaged) fs.writeFileSync(vf, app.getVersion());
+    // Update-Protokoll gerade eben mit „ersetzt“ beendet → frisch aktualisiert
+    const lf = path.join(app.getPath('logs'), 'update.log');
+    if (process.platform === 'darwin' && fs.existsSync(lf) && Date.now() - fs.statSync(lf).mtimeMs < 120e3 && /ersetzt\s*(neu gestartet\s*)?$/.test(fs.readFileSync(lf, 'utf8').slice(-200))) hit = true;
+  } catch { /* egal */ }
+  return hit;
+})();
 
 function showWindow() {
   if (!win) return createWindow();
@@ -32,7 +48,10 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadURL(base);
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    win.show();
+    if (JUST_UPDATED) { if (process.platform === 'darwin') app.focus({ steal: true }); win.moveTop(); win.focus(); }
+  });
   // Externe Links (Kündigungsseiten, Downloads …) im normalen Browser öffnen
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(base)) return { action: 'allow' };
@@ -84,6 +103,7 @@ ipcMain.handle('dialog:folder', async (e, title) => {
 });
 ipcMain.handle('open:external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
 ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('app:justUpdated', () => JUST_UPDATED);
 
 // ---- Updates über GitHub Releases ----
 // Neue Version veröffentlichen: Installer bauen und als GitHub-Release mit Tag "v1.2.0" hochladen.
@@ -173,12 +193,20 @@ fi
 hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet
 rmdir "$MNT" 2>/dev/null
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null
-[ -z "$FZ_NO_RELAUNCH" ] && open "$APP"
+if [ -z "$FZ_NO_RELAUNCH" ]; then
+  sleep 1
+  for i in 1 2 3; do
+    open "$APP" --args --nach-update && echo "neu gestartet" && break
+    echo "Neustart Versuch $i fehlgeschlagen"; sleep 2
+  done
+  sleep 3; osascript -e 'tell application id "de.finanzzentrale.app" to activate' 2>/dev/null
+fi
 rm -f "$DMG"
 `, { mode: 0o755 });
       spawn('/bin/bash', [script, macBundle(), file, String(process.pid), path.join(app.getPath('logs'), 'update.log')], { detached: true, stdio: 'ignore' }).unref();
     } else {
       const exe = process.execPath;
+      try { fs.writeFileSync(path.join(app.getPath('userData'), 'nach-update'), '1'); } catch { /* egal */ }
       const cmd = `ping -n 3 127.0.0.1 >nul & "${file}" /S & start "" "${exe}"`;
       spawn('cmd.exe', ['/d', '/s', '/c', `"${cmd}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref();
     }

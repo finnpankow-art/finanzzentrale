@@ -1423,6 +1423,7 @@ ROUTES.einstellungen = async main => {
 async function checkUpdateBanner() {
   if (!window.fzDesktop || sessionStorage.getItem('updChecked')) return;
   sessionStorage.setItem('updChecked', '1');
+  if (await window.fzDesktop.justUpdated?.().catch(() => false)) window.fzDesktop.version().then(v => toast(`Aktualisiert auf Version ${v} ✓`, 5000));
   const u = await window.fzDesktop.checkUpdate().catch(() => null);
   if (!u?.available) return;
   // Gut sichtbare Leiste oben in der Mitte (umgekehrte Farben), bleibt bis zum Wegklicken

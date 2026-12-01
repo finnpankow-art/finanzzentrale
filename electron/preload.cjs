@@ -10,4 +10,5 @@ contextBridge.exposeInMainWorld('fzDesktop', {
   onUpdateProgress: fn => ipcRenderer.on('update:progress', (_, p) => fn(p)),
   openExternal: url => ipcRenderer.invoke('open:external', url),
   version: () => ipcRenderer.invoke('app:version'),
+  justUpdated: () => ipcRenderer.invoke('app:justUpdated'),
 });
