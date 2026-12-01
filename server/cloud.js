@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as dav from './webdav.js';
 import { db, DATA_DIR, filesDir, getSetting, setSetting, MAIN_PROFILE, profileDir, runAs } from './db.js';
 
 const HOME = os.homedir();
@@ -89,9 +90,14 @@ export const markDirty = () => { dirty = true; };
 export function startCloudSync() {
   clearInterval(timer);
   let last = 0;
-  timer = setInterval(() => runAs(MAIN_PROFILE, () => {
-    if (!getSetting('cloud_dir', '')) return;
-    if (dirty || Date.now() - last > 3600e3) { dirty = false; last = Date.now(); syncNow(); }
+  timer = setInterval(() => runAs(MAIN_PROFILE, async () => {
+    const folder = !!getSetting('cloud_dir', ''), nas = !!getSetting('dav', null)?.url;
+    if (!folder && !nas) return;
+    if (dirty || Date.now() - last > 3600e3) {
+      dirty = false; last = Date.now();
+      if (folder) syncNow();
+      if (nas) await dav.syncNow().catch(() => {});
+    }
   }), 30e3);
 }
 export { profileDir };

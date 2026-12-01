@@ -31,7 +31,7 @@ Schließt du das Fenster, läuft die App im Hintergrund weiter (Symbol in der Me
 ## Handy als Scanner
 
 1. Handy ins **selbe WLAN** wie den Rechner.
-2. In der App: *Einstellungen → Handy als Scanner verbinden* → QR-Code scannen.
+2. In der App links auf **Handyscanner** → QR-Code mit dem Handy scannen (oder die angezeigte Adresse eintippen).
 3. Mit deinem Passwort anmelden. Tipp: „Zum Home-Bildschirm hinzufügen“ – dann ist der Scanner wie eine App.
 
 Im Scanner: Rechnung fotografieren → die Ecken werden automatisch erkannt und das Bild gerade gerückt (Modus Dokument / Graustufen / Farbe) → weitere Seiten möglich → **Als PDF speichern**. Das PDF wird erkannt (Händler, Datum, Betrag, USt) und im passenden Steuerjahr abgelegt. Von dort aus geht auch der **Zählerstand** fürs E-Auto.
@@ -53,6 +53,10 @@ Belege landen automatisch im Ordner des **Steuerjahres**; eigene Ordner kannst d
 ## Datensicherung
 
 *Einstellungen → Backup herunterladen* – oder den Ordner `Finanzzentrale` in deinem Benutzerordner kopieren.
+
+**Automatisch aufs NAS / eigenen Server (WebDAV):** *Einstellungen → NAS / eigener Server → NAS verbinden*. Auf dem NAS muss WebDAV eingeschaltet sein (Synology: Paket „WebDAV Server“, Adresse z. B. `https://192.168.178.20:5006/home`). Belege und eine tägliche Datensicherung (30 Tage) landen dort im Ordner `Finanzzentrale`. Bei selbst ausgestelltem Zertifikat den Haken „Zertifikat nicht prüfen“ setzen.
+
+**Mehrere eigene Geräte abgleichen:** Im selben Kasten „Geräte über das NAS abgleichen“ einschalten – auf jedem Gerät. Das erste Gerät lädt seinen Stand hoch, weitere Geräte übernehmen ihn (ihr bisheriger Stand wird als Kopie in `Finanzzentrale/Konflikte` aufgehoben). Danach landen Änderungen nach wenigen Sekunden auf den anderen Geräten, sobald sie das NAS erreichen. Ändern zwei Geräte fast gleichzeitig etwas, gilt der neuere Stand; der andere wird als Kopie aufgehoben und die App weist darauf hin. Gedacht für **eine Person mit mehreren Geräten** – jede Person nutzt ihren eigenen Ordner/NAS-Zugang.
 
 ## Für Entwickler
 

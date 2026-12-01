@@ -16,6 +16,7 @@ import { parseStatement, txHash } from './bankimport.js';
 import { listSubscriptions } from './subscriptions.js';
 import * as fints from './fints.js';
 import * as cloud from './cloud.js';
+import * as dav from './webdav.js';
 import * as eb from './enablebanking.js';
 import { closeProfile } from './db.js';
 
@@ -109,6 +110,12 @@ app.get('/api/eb/callback', async (req, res) => {
   catch (e) { page('Fehler', String(e.message).replace(/[<>&]/g, '')); }
 });
 app.use('/api', (req, res, next) => (req.path.startsWith('/auth/') ? next() : requireAuth(req, res, next)));
+// Jede erfolgreiche Änderung merken → Geräte-Abgleich lädt sie kurz danach aufs NAS
+const NO_CHANGE = /^\/(auth|dav|cloud|reveal|devsync)(\/|$)/;
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && !NO_CHANGE.test(req.path)) res.on('finish', () => { if (res.statusCode < 400) dav.markChanged(); });
+  next();
+});
 app.use('/files', requireAuth, (req, res, next) => express.static(filesDir(), { dotfiles: 'deny' })(req, res, next));
 // Oberfläche nie veraltet aus dem Browser-Zwischenspeicher laden (wichtig nach Updates)
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
@@ -523,6 +530,35 @@ app.post('/api/cloud/restore', wrap(async (req, res) => {
   res.json({ ok: true, message: 'Wiederhergestellt. Bitte mit dem Passwort aus der Sicherung anmelden.' });
 }));
 
+// ---------- NAS / eigener Server (WebDAV) ----------
+app.get('/api/dav', (req, res) => res.json(dav.status()));
+app.put('/api/dav', wrap(async (req, res) => {
+  const r = await dav.configure(req.body || {});
+  res.json(r.off ? r : await dav.syncNow());
+}));
+app.post('/api/dav/sync', wrap(async (req, res) => res.json(await dav.syncNow())));
+app.put('/api/dav/devsync', wrap(async (req, res) => res.json(await dav.setDevSync(!!req.body.enabled))));
+app.post('/api/dav/devsync', wrap(async (req, res) => res.json(await dav.devSyncNow())));
+app.post('/api/dav/conflict/clear', (req, res) => { dav.clearConflict(); res.json({ ok: true }); });
+// Kleine Abfrage für die Oberfläche: Wurde inzwischen ein neuer Stand vom anderen Gerät übernommen?
+app.get('/api/devsync', (req, res) => { const s = dav.status().sync; res.json({ enabled: s.enabled, pulled_at: s.pulled_at, conflict: s.conflict }); });
+app.post('/api/dav/restore', wrap(async (req, res) => {
+  const tmp = await dav.download();
+  const src = cloud.restoreFrom(tmp);
+  const dbPath = path.join(profileDir(MAIN_PROFILE), 'finanzen.db');
+  const filesRoot = filesDir();
+  const keep = { dav: getSetting('dav', null) };
+  closeProfile(MAIN_PROFILE);
+  for (const ext of ['', '-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
+  fs.copyFileSync(src.dbFile, dbPath);
+  if (fs.existsSync(src.profile)) fs.copyFileSync(src.profile, path.join(DATA_DIR, 'profile.json'));
+  if (fs.existsSync(src.belege)) fs.cpSync(src.belege, filesRoot, { recursive: true });
+  fs.rmSync(tmp, { recursive: true, force: true });
+  if (keep.dav) setSetting('dav', keep.dav);
+  sessions.clear(); saveSessions();
+  res.json({ ok: true, message: 'Vom NAS wiederhergestellt. Bitte mit dem Passwort aus der Sicherung anmelden.' });
+}));
+
 // Ordner im Finder / Explorer öffnen (nur am PC selbst, nicht vom Handy)
 app.post('/api/reveal', (req, res) => {
   const ip = req.socket.remoteAddress || '';
@@ -630,6 +666,7 @@ export function startServer(port = PORT) {
       fints.startAutoSync();
       cloud.startCloudSync();
       eb.startEbSync(fints.autoCategory);
+      dav.startDevSync();
       resolve({ port, urls: lanUrls(), server: srv });
     });
     srv.on('error', reject);

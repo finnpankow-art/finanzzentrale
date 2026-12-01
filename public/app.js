@@ -45,6 +45,7 @@ const P = {
   rotate: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   phone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
+  server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
   car: '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
@@ -859,6 +860,26 @@ ROUTES.scanner = async main => {
   };
   render();
 };
+function davSetup(d, done) {
+  const m = modal(`${mhead('NAS / eigenen Server verbinden')}
+    <p class="small muted" style="margin-top:0">Auf dem NAS muss <b>WebDAV</b> eingeschaltet sein (Synology: Paket „WebDAV Server“, QNAP: Systemsteuerung → Netzwerk- & Dateiservices → WebDAV). Die Adresse sieht meist so aus:</p>
+    <div class="small grid" style="gap:4px;margin-bottom:12px"><code>https://192.168.178.20:5006/home</code><span class="muted">Synology (Port 5006 = HTTPS, 5005 = HTTP)</span>
+      <code>https://cloud.example.de/remote.php/dav/files/BENUTZER</code><span class="muted">Nextcloud</span></div>
+    <div class="form">
+      <label class="f">Adresse<input name="url" value="${esc(d.url || '')}" placeholder="https://192.168.178.20:5006/home" autocomplete="off"></label>
+      <label class="f">Benutzername<input name="user" value="${esc(d.user || '')}" autocomplete="off"></label>
+      <label class="f">Passwort<input name="pass" type="password" placeholder="${d.configured ? 'unverändert lassen' : ''}" autocomplete="new-password"></label>
+      <label class="row small"><input type="checkbox" name="insecure" ${d.insecure ? 'checked' : ''}> Zertifikat nicht prüfen (bei NAS im Heimnetz mit selbst ausgestelltem Zertifikat)</label></div>
+    <div id="e" class="neg small" style="min-height:18px;margin-top:8px"></div>
+    <div class="mf"><button data-close>Abbrechen</button><button class="primary" id="ok">Verbinden & sichern</button></div>`);
+  $('#ok', m.el).onclick = async () => {
+    const f = formData(m.el); f.insecure = $('[name=insecure]', m.el).checked;
+    const b = $('#ok', m.el); b.disabled = true; b.textContent = 'Verbinde …'; $('#e', m.el).textContent = '';
+    try { const r = await put('/api/dav', f); m.close(); toast(r.ok === false ? 'Verbunden, aber: ' + r.error : `Verbunden – ${r.copied} Dateien gesichert`, 5000); done(); }
+    catch (e) { $('#e', m.el).textContent = e.message; b.disabled = false; b.textContent = 'Verbinden & sichern'; }
+  };
+}
+
 // ---------- Handyscanner (QR-Code + Adresse fürs Handy) ----------
 ROUTES.handy = async main => {
   const d = await api('/api/phone');
@@ -1316,6 +1337,9 @@ ROUTES.einstellungen = async main => {
       <div class="card"><h2>${I('upload', 'sm')} Eigene Cloud (Spiegel)</h2>
         <p class="small muted">Rechnungen und Datensicherung werden automatisch in einen Ordner <b>deiner</b> Cloud kopiert (iCloud Drive, Google Drive, OneDrive, Dropbox, NAS …) – nicht auf fremde Server. Dort entsteht <code>Finanzzentrale/Belege/Steuerjahr …</code>.</p>
         <div id="cloud" class="small muted">Lade …</div></div>
+      <div class="card"><h2>${I('server', 'sm')} NAS / eigener Server</h2>
+        <p class="small muted">Direkt auf ein NAS (Synology, QNAP, FRITZ!Box …), Nextcloud oder einen eigenen Server sichern – über WebDAV, ganz ohne Zusatzprogramm. Rechnungen und tägliche Datensicherung landen dort im Ordner <code>Finanzzentrale</code>.</p>
+        <div id="dav" class="small muted">Lade …</div></div>
       <div class="card"><h2>${I('sync', 'sm')} Updates</h2><div id="upd" class="small muted">${window.fzDesktop ? 'Prüfe …' : 'Updates werden in der installierten App am PC/Mac angezeigt.'}</div></div>
       <div class="card"><h2>${I('download', 'sm')} Daten & Sicherung</h2><p class="small muted">Speicherort: <code>${esc(S.meta.dataDir)}</code><br>Sichere diesen Ordner regelmäßig, z. B. auf einen USB-Stick.</p>
         <a class="btn" href="/api/backup">${I('download', 'sm')}Backup herunterladen</a></div>
@@ -1350,6 +1374,37 @@ ROUTES.einstellungen = async main => {
       try { const r = await post('/api/cloud/restore', { dir: c.dir }); alert(r.message); renderLogin(); } catch (e) { toast(e.message, 5000); }
     });
   };
+  const drawDav = async () => {
+    const d = await api('/api/dav');
+    $('#dav').innerHTML = `${d.configured ? `<div class="row nowrap"><span class="chip ok">${I('check', 'sm')}verbunden</span><code class="ell grow">${esc(d.url)}</code></div>
+      <div style="margin:8px 0">${d.last ? (d.last.error ? `<span class="neg">Fehler: ${esc(d.last.error)}</span>` : `Zuletzt gesichert: ${dtt(d.last.at)}`) : ''}</div>
+      <div class="row"><button class="sm primary" id="dsync">${I('sync', 'sm')}Jetzt sichern</button><button class="sm" id="dedit">Ändern</button><button class="sm" id="drest">Vom NAS wiederherstellen</button><button class="sm ghost danger" id="doff">Aus</button></div>
+      <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+        <label class="row nowrap" style="color:var(--text);font-weight:600"><input type="checkbox" id="dsw" ${d.sync.enabled ? 'checked' : ''}> Geräte über das NAS abgleichen</label>
+        <div style="margin-top:4px">Für mehrere eigene Geräte (z. B. Mac und Windows-PC): Änderungen landen nach wenigen Sekunden auch auf dem anderen Gerät – sobald beide das NAS erreichen. Wird auf beiden fast gleichzeitig etwas geändert, gilt der neuere Stand; der andere wird als Kopie aufgehoben.</div>
+        ${d.sync.enabled ? `<div style="margin-top:8px">${d.sync.error ? `<span class="neg">Abgleich-Fehler: ${esc(d.sync.error)}</span>` : `${I('check', 'sm')} Abgeglichen · Stand ${d.sync.version}${d.sync.at ? ' · ' + dtt(d.sync.at) : ''}`} <button class="sm ghost" id="dnow" style="margin-left:6px">${I('sync', 'sm')}Jetzt abgleichen</button></div>` : ''}
+        ${d.sync.conflict ? `<div class="card banner" style="margin:10px 0 0;padding:10px 12px"><div class="grow"><b>Gleichzeitige Änderung</b><div class="small muted">Am ${dtt(d.sync.conflict.at)} wurde der Stand von „${esc(d.sync.conflict.from)}“ übernommen. Deine Änderungen von hier liegen als Kopie in <code>${esc(d.sync.conflict.file)}</code>.</div></div><button class="sm" id="dcok">Verstanden</button></div>` : ''}
+      </div>`
+      : `<button class="sm primary" id="dedit">${I('plus', 'sm')}NAS verbinden</button>`}`;
+    $('#dsw')?.addEventListener('change', async e => {
+      const on = e.target.checked;
+      if (on && !confirm('Geräte-Abgleich einschalten?\n\nGibt es auf dem NAS schon einen Stand von einem anderen Gerät, wird dieser hier übernommen (dein bisheriger Stand auf diesem Rechner wird als Kopie aufgehoben). Gibt es noch keinen, wird der Stand von hier hochgeladen.')) { e.target.checked = false; return; }
+      toast(on ? 'Gleiche ab …' : 'Abgleich ausgeschaltet', 4000);
+      try { const r = await put('/api/dav/devsync', { enabled: on }); if (r.ok === false) toast(r.error, 5000); else if (r.pulled) { toast('Stand vom NAS übernommen'); syncSeen = null; } } catch (er) { toast(er.message, 5000); }
+      drawDav();
+    });
+    $('#dnow')?.addEventListener('click', async e => { e.target.disabled = true; const r = await post('/api/dav/devsync'); toast(r.ok ? (r.pulled ? 'Neuer Stand übernommen' : r.pushed ? 'Änderungen hochgeladen' : 'Alles aktuell') : r.error, 4000); drawDav(); });
+    $('#dcok')?.addEventListener('click', async () => { await post('/api/dav/conflict/clear'); drawDav(); });
+    $('#dedit').onclick = () => davSetup(d, drawDav);
+    $('#dsync')?.addEventListener('click', async e => { e.target.disabled = true; const r = await post('/api/dav/sync'); toast(r.ok ? `Gesichert: ${r.copied} neue Dateien` : r.error, 4000); drawDav(); });
+    $('#doff')?.addEventListener('click', async () => { if (!confirm('NAS-Sicherung ausschalten? Die Dateien auf dem NAS bleiben erhalten.')) return; await put('/api/dav', { url: '' }); drawDav(); });
+    $('#drest')?.addEventListener('click', async () => {
+      if (!confirm('Daten vom NAS wiederherstellen? Der aktuelle Stand auf diesem Rechner wird durch die letzte Sicherung ersetzt.')) return;
+      toast('Lade vom NAS …', 8000);
+      try { const r = await post('/api/dav/restore'); alert(r.message); renderLogin(); } catch (e) { toast(e.message, 6000); }
+    });
+  };
+  drawDav();
   drawCloud();
   if (window.fzDesktop) window.fzDesktop.checkUpdate().then(u => {
     $('#upd').innerHTML = !u.configured ? `Version ${esc(u.current)} · Update-Quelle (GitHub) noch nicht eingerichtet.`
@@ -1366,15 +1421,35 @@ async function checkUpdateBanner() {
   sessionStorage.setItem('updChecked', '1');
   const u = await window.fzDesktop.checkUpdate().catch(() => null);
   if (!u?.available) return;
-  const d = document.createElement('div'); d.className = 'card banner'; d.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:60;max-width:380px;box-shadow:0 12px 40px rgba(0,0,0,.25)';
-  d.innerHTML = `<div class="ico inv">${I('download')}</div><div class="grow"><b>Update verfügbar: ${esc(u.latest)}</b><div class="small muted">Installiert: ${esc(u.current)}</div></div><button class="primary sm" id="updDl">Laden</button><button class="ghost sm icon-btn" id="updX">${I('x', 'sm')}</button>`;
+  // Gut sichtbare Leiste oben in der Mitte (umgekehrte Farben), bleibt bis zum Wegklicken
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:80;display:flex;align-items:center;gap:14px;padding:12px 14px 12px 18px;border-radius:14px;background:var(--text);color:var(--bg);box-shadow:0 16px 50px rgba(0,0,0,.35);max-width:calc(100vw - 32px)';
+  const notes = String(u.notes || '').split('\n')[0].slice(0, 140);
+  d.innerHTML = `${I('download')}<div style="min-width:0"><b style="font-size:15px">Neue Version ${esc(u.latest)} verfügbar</b><div style="font-size:12.5px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${notes ? esc(notes) : 'Installiert: ' + esc(u.current)}</div></div><button id="updDl" style="background:var(--bg);color:var(--text);border:0;font-weight:600">Jetzt laden</button><button id="updX" title="Später" style="background:transparent;color:var(--bg);border:0;padding:6px">${I('x', 'sm')}</button>`;
   document.body.append(d);
   $('#updDl').onclick = () => window.fzDesktop.openExternal(u.url); $('#updX').onclick = () => d.remove();
+}
+// Geräte-Abgleich: Kam ein neuer Stand vom anderen Gerät, Ansicht neu laden (nicht, während ein Fenster offen ist)
+let syncSeen, syncTimer;
+function watchDevSync() {
+  clearInterval(syncTimer);
+  syncTimer = setInterval(async () => {
+    if (document.hidden) return;
+    const r = await fetch('/api/devsync').then(x => (x.ok ? x.json() : null)).catch(() => null);
+    if (!r?.enabled) return;
+    if (syncSeen === undefined) { syncSeen = r.pulled_at; return; }
+    if (r.pulled_at === syncSeen) return;
+    if ($('#modal-root').children.length || /^(scanner|einstellungen)/.test(location.hash.replace(/^#\/?/, ''))) return;
+    syncSeen = r.pulled_at;
+    toast(r.conflict ? 'Neuer Stand vom anderen Gerät übernommen – siehe Einstellungen' : 'Neuer Stand vom anderen Gerät übernommen', 4000);
+    router();
+  }, 15e3);
 }
 async function boot() {
   const st = await api('/api/auth/status');
   if (!st.loggedIn) return renderLogin();
   checkUpdateBanner();
+  watchDevSync();
   // Auf dem Handy direkt zum Scanner, wenn kein Ziel gewählt
   if (!location.hash && matchMedia('(max-width: 600px)').matches) location.hash = '#/scanner';
   router();
