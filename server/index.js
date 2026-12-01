@@ -192,6 +192,12 @@ app.get('/api/meta', wrap(async (req, res) => {
     dataDir: DATA_DIR,
   });
 }));
+// Handyscanner: alle Adressen im WLAN mit QR-Code (für die Seite „Handyscanner“)
+app.get('/api/phone', wrap(async (req, res) => {
+  const list = [];
+  for (const u of lanUrls()) list.push({ url: u, qr: await QRCode.toDataURL(u + '/#/scanner', { margin: 1, width: 360 }) });
+  res.json({ urls: list });
+}));
 app.put('/api/settings', (req, res) => {
   for (const k of ['kwh_price', 'fints_product_id', 'sync_hours', 'owner_name', 'owner_address', 'company_name', 'dashboard']) if (k in req.body) setSetting(k, req.body[k]);
   if ('sync_hours' in req.body) fints.startAutoSync();

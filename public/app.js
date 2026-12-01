@@ -216,7 +216,7 @@ function showRecovery(code) {
 
 // ---------- Rahmen ----------
 const NAV = [
-  ['', 'dash', 'Übersicht'], ['umsaetze', 'tx', 'Umsätze'], ['belege', 'receipt', 'Belege & Steuer'], ['scanner', 'scan', 'Scanner'],
+  ['', 'dash', 'Übersicht'], ['umsaetze', 'tx', 'Umsätze'], ['belege', 'receipt', 'Belege & Steuer'], ['scanner', 'scan', 'Scanner'], ['handy', 'phone', 'Handyscanner'],
   ['pockets', 'layers', 'Pockets & Budgets'], ['abos', 'repeat', 'Abos & Verträge'], ['raten', 'clock', 'Raten & Kredite'], ['laden', 'zap', 'E-Auto laden'], ['konten', 'bank', 'Konten & Bank'], ['einstellungen', 'settings', 'Einstellungen'],
 ];
 const MNAV = [['', 'dash', 'Übersicht'], ['umsaetze', 'tx', 'Umsätze'], ['scanner', 'scan', 'Scannen', true], ['belege', 'receipt', 'Belege'], ['mehr', 'menu', 'Mehr']];
@@ -858,6 +858,36 @@ ROUTES.scanner = async main => {
     btn.disabled = false; render();
   };
   render();
+};
+// ---------- Handyscanner (QR-Code + Adresse fürs Handy) ----------
+ROUTES.handy = async main => {
+  const d = await api('/api/phone');
+  let sel = 0;
+  const draw = () => {
+    const cur = d.urls[sel];
+    main.innerHTML = `<div class="head"><h1 class="grow">Handyscanner</h1><button class="ghost" id="rl">${I('repeat', 'sm')}Aktualisieren</button></div>
+      <p class="muted" style="margin-top:-12px">Mit dem Handy Belege fotografieren – sie landen als PDF direkt hier im richtigen Steuerjahr-Ordner.</p>
+      ${cur ? `<div class="grid g2">
+        <div class="card" style="display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center">
+          <img src="${cur.qr}" alt="QR-Code" style="width:min(300px,100%);aspect-ratio:1;border-radius:14px;background:#fff;padding:10px;border:1px solid var(--line)">
+          <div><div class="small muted">oder im Handy-Browser eintippen:</div><div class="num" style="font-size:20px;font-weight:600;word-break:break-all;margin-top:4px">${esc(cur.url.replace('http://', ''))}</div></div>
+          <button class="sm" id="cp">Adresse kopieren</button>
+          ${d.urls.length > 1 ? `<div class="small muted">Mehrere Netzwerke gefunden:</div><div class="row" style="flex-wrap:wrap;justify-content:center;gap:6px">${d.urls.map((u, i) => `<button class="sm ${i === sel ? 'primary' : 'ghost'}" data-u="${i}">${esc(u.url.replace('http://', ''))}</button>`).join('')}</div>` : ''}
+        </div>
+        <div class="card"><h2>So geht's</h2>
+          <ol style="margin:0;padding-left:20px;line-height:1.9">
+            <li>Handy ins <b>selbe WLAN</b> wie diesen Rechner.</li>
+            <li>Mit der Kamera den <b>QR-Code scannen</b> (oder die Adresse eintippen).</li>
+            <li>Mit <b>denselben Zugangsdaten</b> anmelden wie hier.</li>
+            <li>Beleg fotografieren – fertig. Er wird erkannt und abgelegt.</li></ol>
+          <p class="small muted" style="margin-top:14px">Tipp: Im Handy-Browser „Zum Home-Bildschirm hinzufügen“ – dann öffnet sich der Scanner wie eine eigene App.</p>
+          <p class="small muted">Die Finanzzentrale muss dafür auf diesem Rechner geöffnet sein. Ändert sich das WLAN, auf „Aktualisieren“ klicken.</p></div></div>`
+      : `<div class="card empty">${I('phone')}<div>Kein Netzwerk gefunden. Bitte den Rechner mit dem WLAN verbinden und auf „Aktualisieren“ klicken.</div></div>`}`;
+    $('#rl').onclick = () => ROUTES.handy(main);
+    $('#cp')?.addEventListener('click', () => { navigator.clipboard?.writeText(cur.url + '/#/scanner').catch(() => {}); toast('Adresse kopiert'); });
+    $$('[data-u]').forEach(b => b.onclick = () => { sel = +b.dataset.u; draw(); });
+  };
+  draw();
 };
 ROUTES.mehr = async main => {
   main.innerHTML = `<h1 style="margin-bottom:16px">Mehr</h1><div class="card nav" style="padding:8px">${NAV.map(([r, i, l]) => `<a href="#/${r}">${I(i)}${l}</a>`).join('')}</div>
