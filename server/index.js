@@ -25,6 +25,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = +process.env.PORT || 4848;
 const app = express();
 app.use(express.json({ limit: '2mb' }));
+// Schutz-Header: nicht in fremde Seiten einbetten (Clickjacking), Dateitypen nicht raten, keine Adressen weitergeben
+app.use((req, res, next) => {
+  res.set({ 'X-Frame-Options': 'SAMEORIGIN', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  next();
+});
+// Ändernde Anfragen nur von der eigenen Oberfläche (nicht von einer fremden Webseite im selben Browser)
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') {
+    let host = ''; try { host = new URL(origin).host; } catch { /* ungültig */ }
+    if (host !== req.headers.host) return res.status(403).json({ error: 'Anfrage von fremder Seite abgelehnt' });
+  } else if (origin === 'null') return res.status(403).json({ error: 'Anfrage von fremder Seite abgelehnt' });
+  next();
+});
 
 // ---------- Profil & Anmeldung ----------
 // Beim ersten Start legt man ein Profil an (E-Mail + Passwort). Danach genügt das Passwort.
@@ -50,6 +65,7 @@ function login(res, scope = 'full') {
 }
 const recoveryCode = () => Array.from({ length: 4 }, () => crypto.randomBytes(3).toString('hex').toUpperCase()).join('-');
 const pwOk = pw => typeof pw === 'string' && pw.length >= 8;
+const sameHash = (a, b) => { const x = Buffer.from(String(a), 'hex'), y = Buffer.from(String(b || ''), 'hex'); return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y); };
 const attempts = new Map();
 const throttled = (req, res) => {
   const a = attempts.get(req.ip) || { n: 0, until: 0 };
@@ -76,14 +92,14 @@ app.post('/api/auth/setup', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const a = throttled(req, res); if (!a) return;
   const p = profile();
-  if (p && crypto.timingSafeEqual(Buffer.from(hashPw(req.body.password || '', p.salt), 'hex'), Buffer.from(p.hash, 'hex'))) { attempts.delete(req.ip); login(res); return res.json({ ok: true }); }
+  if (p && sameHash(hashPw(req.body.password || '', p.salt), p.hash)) { attempts.delete(req.ip); login(res); return res.json({ ok: true }); }
   failed(req, a); res.status(401).json({ error: 'Falsches Passwort' });
 });
 // Passwort vergessen: mit dem Wiederherstellungscode (bei der Einrichtung angezeigt) neues Passwort setzen
 app.post('/api/auth/reset', (req, res) => {
   const a = throttled(req, res); if (!a) return;
   const p = profile(); const code = String(req.body.code || '').trim().toUpperCase();
-  if (!p || hashPw(code, p.rsalt) !== p.rhash) { failed(req, a); return res.status(401).json({ error: 'Wiederherstellungscode ist falsch.' }); }
+  if (!p || !sameHash(hashPw(code, p.rsalt), p.rhash)) { failed(req, a); return res.status(401).json({ error: 'Wiederherstellungscode ist falsch.' }); }
   if (!pwOk(req.body.password)) return res.status(400).json({ error: 'Das Passwort muss mindestens 8 Zeichen haben.' });
   p.salt = crypto.randomBytes(16).toString('hex'); p.hash = hashPw(req.body.password, p.salt);
   writeProfiles([p]); sessions.clear(); saveSessions(); login(res); res.json({ ok: true });
@@ -96,9 +112,10 @@ const requireAuth = (req, res, next) => (scopeOf(req) ? next() : res.status(401)
 app.put('/api/profile', requireAuth, (req, res) => {
   const p = profile();
   if (req.body.newPassword) {
-    if (hashPw(req.body.password || '', p.salt) !== p.hash) return res.status(400).json({ error: 'Aktuelles Passwort ist falsch.' });
+    if (!sameHash(hashPw(req.body.password || '', p.salt), p.hash)) return res.status(400).json({ error: 'Aktuelles Passwort ist falsch.' });
     if (!pwOk(req.body.newPassword)) return res.status(400).json({ error: 'Das neue Passwort muss mindestens 8 Zeichen haben.' });
     p.salt = crypto.randomBytes(16).toString('hex'); p.hash = hashPw(req.body.newPassword, p.salt);
+    sessions.clear(); login(res); // alle anderen Geräte abmelden, dieses bleibt angemeldet
   }
   if (req.body.email) p.email = req.body.email.trim();
   if ('name' in req.body) p.name = req.body.name.trim();
@@ -117,7 +134,14 @@ app.use('/api', (req, res, next) => {
   if (req.method !== 'GET' && !NO_CHANGE.test(req.path)) res.on('finish', () => { if (res.statusCode < 400) dav.markChanged(); });
   next();
 });
-app.use('/files', requireAuth, (req, res, next) => express.static(filesDir(), { dotfiles: 'deny' })(req, res, next));
+const INLINE_OK = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.tif', '.tiff']);
+app.use('/files', requireAuth, (req, res, next) => express.static(filesDir(), {
+  dotfiles: 'deny',
+  setHeaders: (r, file) => {
+    // Eine untergeschobene HTML-/SVG-Datei (z. B. vom NAS oder aus einer E-Mail) darf keinen Code im App-Fenster ausführen
+    if (!INLINE_OK.has(path.extname(file).toLowerCase())) r.set({ 'Content-Disposition': 'attachment', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+  },
+})(req, res, next));
 // Oberfläche nie veraltet aus dem Browser-Zwischenspeicher laden (wichtig nach Updates)
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
 const sendIndex = (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8').replace(/(app\.(?:js|css))"/g, `$1?v=${APP_VERSION}"`));
@@ -448,7 +472,7 @@ function folderSummary(folderId) {
 }
 app.get('/api/folders/:id/summary', (req, res) => res.json(folderSummary(req.params.id)));
 
-const csvCell = v => { const s = v == null ? '' : typeof v === 'number' ? v.toFixed(2).replace('.', ',') : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const csvCell = v => { let s = v == null ? '' : typeof v === 'number' ? v.toFixed(2).replace('.', ',') : String(v); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 app.get('/api/folders/:id/export', (req, res) => {
   // Aufbau wie für Finanzamt / Steuerberatung üblich:
   //   01_Einnahmen/…  02_Ausgaben/<Kategorie>/…  03_Fahrzeug_E-Auto/…  EUER_Uebersicht.csv  Belegliste.csv  Zusammenfassung.txt
@@ -510,8 +534,12 @@ app.post('/api/eb/sessions/:id/sync', wrap(async (req, res) => res.json(await eb
 app.delete('/api/eb/sessions/:id', (req, res) => { eb.remove(+req.params.id); res.json({ ok: true }); });
 
 // ---------- Eigene Cloud (Spiegel-Ordner) ----------
+const validProfile = f => { try { const p = JSON.parse(fs.readFileSync(f, 'utf8')); const l = Array.isArray(p) ? p : p.profiles || [p]; return l.some(x => x && x.salt && x.hash); } catch { return false; } };
+const noLinks = f => { try { return !fs.lstatSync(f).isSymbolicLink(); } catch { return false; } };
+const isLocal = req => /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '');
+const localOnly = (req, res, next) => (isLocal(req) ? next() : res.status(403).json({ error: 'Das geht nur direkt am PC, nicht vom Handy.' }));
 app.get('/api/cloud', (req, res) => res.json({ dir: getSetting('cloud_dir', ''), last: getSetting('cloud_last', null), candidates: cloud.cloudCandidates() }));
-app.put('/api/cloud', (req, res) => {
+app.put('/api/cloud', localOnly, (req, res) => {
   const dir = String(req.body.dir || '').trim();
   if (dir && (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory())) return res.status(400).json({ error: 'Ordner nicht gefunden' });
   const bad = cloud.checkCloudDir(dir); if (bad) return res.status(400).json({ error: bad });
@@ -519,7 +547,7 @@ app.put('/api/cloud', (req, res) => {
   res.json(dir ? cloud.syncNow() : { ok: true });
 });
 app.post('/api/cloud/sync', (req, res) => res.json(cloud.syncNow()));
-app.post('/api/cloud/restore', wrap(async (req, res) => {
+app.post('/api/cloud/restore', localOnly, wrap(async (req, res) => {
   const src = cloud.restoreFrom(String(req.body.dir || getSetting('cloud_dir', '')));
   const dbPath = path.join(profileDir(MAIN_PROFILE), 'finanzen.db');
   const filesRoot = filesDir();
@@ -528,8 +556,8 @@ app.post('/api/cloud/restore', wrap(async (req, res) => {
   closeProfile(MAIN_PROFILE);
   for (const ext of ['', '-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
   fs.copyFileSync(src.dbFile, dbPath);
-  if (fs.existsSync(src.profile)) fs.copyFileSync(src.profile, path.join(DATA_DIR, 'profile.json'));
-  if (fs.existsSync(src.belege)) fs.cpSync(src.belege, filesRoot, { recursive: true });
+  if (validProfile(src.profile)) fs.copyFileSync(src.profile, path.join(DATA_DIR, 'profile.json'));
+  if (fs.existsSync(src.belege)) fs.cpSync(src.belege, filesRoot, { recursive: true, filter: noLinks });
   sessions.clear(); saveSessions();
   res.json({ ok: true, message: 'Wiederhergestellt. Bitte mit dem Passwort aus der Sicherung anmelden.' });
 }));
@@ -557,8 +585,8 @@ app.post('/api/dav/restore', wrap(async (req, res) => {
   closeProfile(MAIN_PROFILE);
   for (const ext of ['', '-wal', '-shm']) fs.rmSync(dbPath + ext, { force: true });
   fs.copyFileSync(src.dbFile, dbPath);
-  if (fs.existsSync(src.profile)) fs.copyFileSync(src.profile, path.join(DATA_DIR, 'profile.json'));
-  if (fs.existsSync(src.belege)) fs.cpSync(src.belege, filesRoot, { recursive: true });
+  if (validProfile(src.profile)) fs.copyFileSync(src.profile, path.join(DATA_DIR, 'profile.json'));
+  if (fs.existsSync(src.belege)) fs.cpSync(src.belege, filesRoot, { recursive: true, filter: noLinks });
   fs.rmSync(tmp, { recursive: true, force: true });
   if (keep.dav) setSetting('dav', keep.dav);
   sessions.clear(); saveSessions();
@@ -589,13 +617,17 @@ app.post('/api/ocr/meter', upload.single('photo'), wrap(async (req, res) => {
   res.json({ ...r, file, taken_at });
 }));
 const okSoc = v => v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 100;
+// Foto-Pfade nur innerhalb des Belege-Ordners zulassen
+const okPhoto = f => { if (f == null || f === '') return true; try { absFile(String(f)); return true; } catch { return false; } };
 app.post('/api/charging', (req, res) => {
+  if (!okPhoto(req.body.photo_start)) return res.status(400).json({ error: 'Ungültiger Pfad' });
   const { vehicle_id, meter_start = null, soc_start = null, photo_start = null, start_at = new Date().toISOString().slice(0, 16), note = '' } = req.body;
   const v = vehicle_id ? db.prepare('SELECT * FROM vehicles WHERE id=?').get(vehicle_id) : null;
   const mode = req.body.mode === 'percent' || (!req.body.mode && v?.measure === 'percent') ? 'percent' : 'meter';
   if (mode === 'percent') {
     if (!okSoc(soc_start)) return res.status(400).json({ error: 'Akkustand muss zwischen 0 und 100 % liegen' });
-    if (!(+v?.battery_kwh > 0)) return res.status(400).json({ error: 'Für dieses Auto ist keine Akkugröße eingetragen' });
+    if (!(+v?.battery_kwh > 0 && +v.battery_kwh < 300)) return res.status(400).json({ error: 'Für dieses Auto ist keine gültige Akkugröße eingetragen' });
+    if (!(+(v.loss_pct || 0) >= 0 && +(v.loss_pct || 0) <= 50)) return res.status(400).json({ error: 'Ladeverluste müssen zwischen 0 und 50 % liegen' });
   } else if (!Number.isFinite(+meter_start) || meter_start === null || meter_start === '') return res.status(400).json({ error: 'Zählerstand fehlt' });
   if (v && db.prepare("SELECT 1 FROM charging WHERE vehicle_id=? AND status='open'").get(v.id)) return res.status(409).json({ error: `Für ${v.name} läuft schon ein Ladevorgang – erst beenden oder verwerfen` });
   const r = db.prepare("INSERT INTO charging(vehicle_id,start_at,meter_start,soc_start,photo_start,note,status,price_kwh,mode,battery_kwh,loss_pct) VALUES(?,?,?,?,?,?,'open',?,?,?,?)")
@@ -606,6 +638,7 @@ app.post('/api/charging', (req, res) => {
 app.put('/api/charging/:id', (req, res) => {
   const old = db.prepare('SELECT * FROM charging WHERE id=?').get(req.params.id);
   if (!old) return res.status(404).json({ error: 'Ladevorgang nicht gefunden' });
+  if (!okPhoto(req.body.photo_start) || !okPhoto(req.body.photo_end)) return res.status(400).json({ error: 'Ungültiger Pfad' });
   const c = { ...old, ...req.body, mode: old.mode || 'meter', battery_kwh: old.battery_kwh, loss_pct: old.loss_pct };
   if (c.mode === 'percent' && c.soc_end != null && c.soc_end !== '') {
     if (!okSoc(c.soc_end)) return res.status(400).json({ error: 'Akkustand muss zwischen 0 und 100 % liegen' });

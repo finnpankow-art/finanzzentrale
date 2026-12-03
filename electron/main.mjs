@@ -52,13 +52,14 @@ function createWindow() {
     win.show();
     if (JUST_UPDATED) { if (process.platform === 'darwin') app.focus({ steal: true }); win.moveTop(); win.focus(); }
   });
-  // Externe Links (Kündigungsseiten, Downloads …) im normalen Browser öffnen
+  // Externe Links (Kündigungsseiten, Downloads …) im normalen Browser öffnen – nur Webadressen, nie file:, smb: o. Ä.
+  const own = url => url === base || url.startsWith(base.replace(/\/$/, '') + '/');
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(base)) return { action: 'allow' };
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (own(url)) return { action: 'allow' };
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(base)) { e.preventDefault(); shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => { if (!own(url)) { e.preventDefault(); if (/^https?:\/\//i.test(url)) shell.openExternal(url); } });
   win.on('close', e => {
     if (quitting) return;
     e.preventDefault(); win.hide();
@@ -84,9 +85,12 @@ function createTray() {
   tray.on('click', showWindow);
 }
 
+// Desktop-Funktionen (Touch ID, Update, Ordnerwahl …) nur für Seiten der eigenen Oberfläche, nie für Belege o. Ä.
+const fromApp = e => { try { const u = e.senderFrame?.url || ''; return !!base && (u === base || u.startsWith(base + '/')) && !u.startsWith(base + '/files/'); } catch { return false; } };
 // ---- Touch ID (MacBooks mit Fingerabdrucksensor) ----
 ipcMain.handle('touchid:available', () => process.platform === 'darwin' && systemPreferences.canPromptTouchID());
-ipcMain.handle('touchid:unlock', async () => {
+ipcMain.handle('touchid:unlock', async e => {
+  if (!fromApp(e)) return { ok: false, error: 'Nicht erlaubt' };
   if (!(process.platform === 'darwin' && systemPreferences.canPromptTouchID())) return { ok: false, error: 'Touch ID nicht verfügbar' };
   if (!server.hasProfile()) return { ok: false, error: 'Bitte zuerst ein Profil anlegen' };
   try { await systemPreferences.promptTouchID('die Finanzzentrale zu entsperren'); }
@@ -98,10 +102,11 @@ ipcMain.handle('touchid:unlock', async () => {
 
 // ---- Ordner wählen (Cloud-Ordner, Import) ----
 ipcMain.handle('dialog:folder', async (e, title) => {
+  if (!fromApp(e)) return null;
   const r = await dialog.showOpenDialog(win, { title: title || 'Ordner wählen', properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('open:external', (e, url) => { if (/^https:\/\//.test(url)) shell.openExternal(url); });
+ipcMain.handle('open:external', (e, url) => { if (fromApp(e) && /^https:\/\//.test(String(url))) shell.openExternal(String(url)); });
 ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('app:justUpdated', () => JUST_UPDATED);
 
@@ -143,11 +148,12 @@ function canSelfUpdate() {
 }
 let installing = false;
 ipcMain.handle('update:install', async e => {
+  if (!fromApp(e)) return { ok: false, error: 'Nicht erlaubt' };
   if (installing) return { ok: false, error: 'Update läuft bereits' };
   const u = await latestRelease();
   if (!u.available || !u.asset) return { ok: false, error: u.error || 'Kein Update gefunden' };
   if (!canSelfUpdate()) return { ok: false, error: 'Automatisches Ersetzen hier nicht möglich', manual: u.url };
-  if (!/^https:\/\/github\.com\//.test(u.asset.url)) return { ok: false, error: 'Unerwartete Download-Adresse' };
+  if (!String(u.asset.url).startsWith(`https://github.com/${pkg.updateRepo}/releases/download/`)) return { ok: false, error: 'Unerwartete Download-Adresse' };
   installing = true;
   const send = (k, v) => { try { e.sender.send('update:progress', { stage: k, ...v }); } catch { /* Fenster zu */ } };
   try {

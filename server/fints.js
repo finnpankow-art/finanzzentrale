@@ -53,7 +53,9 @@ const PRODUCT_VERSION = '1.0';
 const productId = () => getSetting('fints_product_id', '') || process.env.FINTS_PRODUCT_ID || '';
 
 const getConn = id => db.prepare('SELECT * FROM bank_connections WHERE id=?').get(id);
-const pinOf = c => memPins.get(c.id) || (c.pin_enc ? dec(c.pin_enc) : null);
+// Gemerkte PIN ist mit dem Schlüssel DIESES Rechners verschlüsselt. Kam die Datenbank per Geräte-Abgleich
+// von einem anderen Rechner, passt der Schlüssel nicht → wie „keine PIN gemerkt“ behandeln (App fragt nach der PIN)
+const pinOf = c => { if (memPins.get(c.id)) return memPins.get(c.id); if (!c.pin_enc) return null; try { return dec(c.pin_enc); } catch { return null; } };
 const setStatus = (id, status, error = '') => db.prepare('UPDATE bank_connections SET status=?, error=? WHERE id=?').run(status, error, id);
 const answers = r => (r.bankAnswers || []).map(a => `${a.code}: ${a.text}`).join(' · ');
 

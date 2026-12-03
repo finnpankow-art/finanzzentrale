@@ -1146,7 +1146,7 @@ function cancelFlow(s, save, done) {
   const m = modal(`${mhead(esc(s.name) + ' kündigen')}
     <div class="list">
       <div class="it"><div class="ico">${I('ext', 'sm')}</div><div class="grow"><b>Direkt zur Kündigungsseite</b><div class="small muted">Anbieter müssen online einen „Verträge hier kündigen“-Button anbieten (§ 312k BGB).</div></div>
-        ${s.cancel_url ? `<a class="btn primary" href="${esc(s.cancel_url)}" target="_blank" rel="noopener">Öffnen</a>` : `<a class="btn" target="_blank" rel="noopener" href="https://duckduckgo.com/?q=${encodeURIComponent(s.name + ' kündigen')}">Suchen</a>`}</div>
+        ${/^https?:\/\//i.test(s.cancel_url || '') ? `<a class="btn primary" href="${esc(s.cancel_url)}" target="_blank" rel="noopener">Öffnen</a>` : `<a class="btn" target="_blank" rel="noopener" href="https://duckduckgo.com/?q=${encodeURIComponent(s.name + ' kündigen')}">Suchen</a>`}</div>
       <div class="it" style="display:block"><div class="row nowrap"><div class="ico">${I('mail', 'sm')}</div><div class="grow"><b>Oder: Kündigungsschreiben</b><div class="small muted">Per E-Mail oder Brief versenden. Name/Adresse in den Einstellungen hinterlegen.</div></div><button id="cp">Kopieren</button></div>
         <textarea id="lt" rows="11" style="margin-top:10px;font-size:13px">${esc(letter)}</textarea></div>
       <div class="it"><div class="ico">${I('check', 'sm')}</div><div class="grow"><b>Als gekündigt markieren</b><div class="small muted">Die App warnt, falls trotzdem weiter abgebucht wird.</div></div><button class="primary" id="mark">Gekündigt</button></div></div>`);
