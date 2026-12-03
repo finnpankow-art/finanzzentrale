@@ -11,7 +11,7 @@ import { PDFDocument } from 'pdf-lib';
 import { ZipArchive } from 'archiver';
 const archiver = (_t, o) => new ZipArchive(o);
 import { db, DATA_DIR, filesDir, getSetting, setSetting, readProfiles, writeProfiles, MAIN_PROFILE, profileDir } from './db.js';
-import { extractText, parseReceipt, readMeter } from './ocr.js';
+import { extractText, parseReceipt, readMeter, photoTakenAt } from './ocr.js';
 import { parseStatement, txHash } from './bankimport.js';
 import { listSubscriptions } from './subscriptions.js';
 import * as fints from './fints.js';
@@ -180,7 +180,7 @@ crud('spaces', 'spaces', ['name', 'kind', 'color', 'sort']);
 crud('categories', 'categories', ['space_id', 'name', 'icon', 'color', 'budget', 'kind', 'keywords']);
 crud('accounts', 'accounts', ['name', 'bank', 'iban', 'space_id', 'opening_balance', 'color']);
 crud('folders', 'folders', ['name', 'year', 'space_id']);
-crud('vehicles', 'vehicles', ['name', 'plate', 'business']);
+crud('vehicles', 'vehicles', ['name', 'plate', 'business', 'measure', 'battery_kwh', 'loss_pct']);
 
 // ---------- Übersicht / Einstellungen ----------
 app.get('/api/meta', wrap(async (req, res) => {
@@ -476,13 +476,13 @@ app.get('/api/folders/:id/export', (req, res) => {
   if (s.folder.year) {
     const ch = db.prepare(`SELECT c.*, v.name vname, v.plate FROM charging c LEFT JOIN vehicles v ON v.id=c.vehicle_id WHERE status='done' AND substr(start_at,1,4)=? ORDER BY start_at`).all(String(s.folder.year));
     if (ch.length) {
-      const l = [['Datum Start', 'Datum Ende', 'Fahrzeug', 'Kennzeichen', 'Zähler Start kWh', 'Zähler Ende kWh', 'Geladen kWh', 'Preis €/kWh', 'Kosten €'].join(';')];
+      const l = [['Datum Start', 'Datum Ende', 'Fahrzeug', 'Kennzeichen', 'Zähler Start kWh', 'Zähler Ende kWh', 'Akku Start %', 'Akku Ende %', 'Akkugröße kWh', 'Ladeverluste %', 'Geladen kWh', 'Preis €/kWh', 'Kosten €'].join(';')];
       ch.forEach(c => {
-        l.push([c.start_at, c.end_at, c.vname, c.plate, c.meter_start, c.meter_end, c.kwh, c.price_kwh, c.cost].map(csvCell).join(';'));
+        l.push([c.start_at, c.end_at, c.vname, c.plate, c.meter_start, c.meter_end, c.soc_start, c.soc_end, c.battery_kwh, c.loss_pct, c.kwh, c.price_kwh, c.cost].map(csvCell).join(';'));
         for (const [k, lbl] of [['photo_start', 'vorher'], ['photo_end', 'nachher']]) if (c[k] && fs.existsSync(absFile(c[k]))) zip.file(absFile(c[k]), { name: `03_Fahrzeug_E-Auto/Zaehlerfotos/${c.start_at.slice(0, 10)}_${c.id}_${lbl}${path.extname(c[k])}` });
       });
       const sum = ch.reduce((a, c) => ({ kwh: a.kwh + (c.kwh || 0), cost: a.cost + (c.cost || 0) }), { kwh: 0, cost: 0 });
-      l.push(['', '', '', '', '', 'Summe', sum.kwh, '', sum.cost].map(csvCell).join(';'));
+      l.push(['', '', '', '', '', '', '', '', '', 'Summe', sum.kwh, '', sum.cost].map(csvCell).join(';'));
       zip.append('﻿' + l.join('\r\n'), { name: '03_Fahrzeug_E-Auto/Ladeprotokoll_Strom.csv' });
       euer.set('Betriebsausgaben;Ladestrom E-Auto (Eigenbeleg)', { n: ch.length, net: sum.cost, vat: 0, gross: sum.cost });
     }
@@ -581,26 +581,48 @@ app.post('/api/reveal', (req, res) => {
 app.get('/api/charging', (req, res) => res.json(db.prepare(`SELECT c.*, v.name vehicle_name FROM charging c LEFT JOIN vehicles v ON v.id=c.vehicle_id
   ${req.query.year ? 'WHERE substr(c.start_at,1,4)=?' : ''} ORDER BY c.start_at DESC`).all(...(req.query.year ? [String(req.query.year)] : []))));
 app.post('/api/ocr/meter', upload.single('photo'), wrap(async (req, res) => {
-  const r = await readMeter(req.file.path);
-  const file = moveInto(rel(req.file.path), 'E-Auto Ladefotos', `${new Date().toISOString().slice(0, 16).replace(':', '-')}_Zaehler`);
-  res.json({ ...r, file });
+  if (!req.file) return res.status(400).json({ error: 'Kein Foto empfangen' });
+  const kind = req.body.kind === 'percent' ? 'percent' : 'meter';
+  const taken_at = photoTakenAt(req.file.path);
+  const r = await readMeter(req.file.path, kind);
+  const file = moveInto(rel(req.file.path), 'E-Auto Ladefotos', `${(taken_at || new Date().toISOString()).slice(0, 16).replace(':', '-')}_${kind === 'percent' ? 'Akku' : 'Zaehler'}`);
+  res.json({ ...r, file, taken_at });
 }));
+const okSoc = v => v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 100;
 app.post('/api/charging', (req, res) => {
-  const { vehicle_id, meter_start, photo_start = null, start_at = new Date().toISOString().slice(0, 16), note = '' } = req.body;
-  const r = db.prepare("INSERT INTO charging(vehicle_id,start_at,meter_start,photo_start,note,status,price_kwh) VALUES(?,?,?,?,?,'open',?)")
-    .run(vehicle_id || null, start_at, +meter_start, photo_start, note, getSetting('kwh_price', 0.3));
+  const { vehicle_id, meter_start = null, soc_start = null, photo_start = null, start_at = new Date().toISOString().slice(0, 16), note = '' } = req.body;
+  const v = vehicle_id ? db.prepare('SELECT * FROM vehicles WHERE id=?').get(vehicle_id) : null;
+  const mode = req.body.mode === 'percent' || (!req.body.mode && v?.measure === 'percent') ? 'percent' : 'meter';
+  if (mode === 'percent') {
+    if (!okSoc(soc_start)) return res.status(400).json({ error: 'Akkustand muss zwischen 0 und 100 % liegen' });
+    if (!(+v?.battery_kwh > 0)) return res.status(400).json({ error: 'Für dieses Auto ist keine Akkugröße eingetragen' });
+  } else if (!Number.isFinite(+meter_start) || meter_start === null || meter_start === '') return res.status(400).json({ error: 'Zählerstand fehlt' });
+  if (v && db.prepare("SELECT 1 FROM charging WHERE vehicle_id=? AND status='open'").get(v.id)) return res.status(409).json({ error: `Für ${v.name} läuft schon ein Ladevorgang – erst beenden oder verwerfen` });
+  const r = db.prepare("INSERT INTO charging(vehicle_id,start_at,meter_start,soc_start,photo_start,note,status,price_kwh,mode,battery_kwh,loss_pct) VALUES(?,?,?,?,?,?,'open',?,?,?,?)")
+    .run(vehicle_id || null, start_at, mode === 'meter' ? +meter_start : null, mode === 'percent' ? +soc_start : null, photo_start, note, getSetting('kwh_price', 0.3),
+      mode, mode === 'percent' ? +v.battery_kwh : null, mode === 'percent' ? +(v.loss_pct || 0) : null);
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/charging/:id', (req, res) => {
-  const c = { ...db.prepare('SELECT * FROM charging WHERE id=?').get(req.params.id), ...req.body };
-  if (c.meter_end != null && c.meter_end !== '') {
+  const old = db.prepare('SELECT * FROM charging WHERE id=?').get(req.params.id);
+  if (!old) return res.status(404).json({ error: 'Ladevorgang nicht gefunden' });
+  const c = { ...old, ...req.body, mode: old.mode || 'meter', battery_kwh: old.battery_kwh, loss_pct: old.loss_pct };
+  if (c.mode === 'percent' && c.soc_end != null && c.soc_end !== '') {
+    if (!okSoc(c.soc_end)) return res.status(400).json({ error: 'Akkustand muss zwischen 0 und 100 % liegen' });
+    if (+c.soc_end < +c.soc_start) return res.status(400).json({ error: 'Akkustand danach ist kleiner als vorher – bitte prüfen' });
+    // geladene Energie = Prozentpunkte × Akkugröße, plus optionale Ladeverluste (Strom aus der Steckdose > Strom im Akku)
+    c.kwh = +((+c.soc_end - +c.soc_start) / 100 * +c.battery_kwh * (1 + (+c.loss_pct || 0) / 100)).toFixed(3);
+    c.cost = +(c.kwh * +c.price_kwh).toFixed(2);
+    c.status = 'done';
+    c.end_at = c.end_at || new Date().toISOString().slice(0, 16);
+  } else if (c.mode !== 'percent' && c.meter_end != null && c.meter_end !== '') {
     c.kwh = +(+c.meter_end - +c.meter_start).toFixed(3);
     c.cost = +(c.kwh * +c.price_kwh).toFixed(2);
     c.status = 'done';
     c.end_at = c.end_at || new Date().toISOString().slice(0, 16);
   }
-  db.prepare('UPDATE charging SET vehicle_id=?,start_at=?,end_at=?,meter_start=?,meter_end=?,kwh=?,price_kwh=?,cost=?,photo_start=?,photo_end=?,note=?,status=? WHERE id=?')
-    .run(c.vehicle_id, c.start_at, c.end_at, c.meter_start, c.meter_end === '' ? null : c.meter_end, c.kwh, c.price_kwh, c.cost, c.photo_start, c.photo_end, c.note, c.status, req.params.id);
+  db.prepare('UPDATE charging SET vehicle_id=?,start_at=?,end_at=?,meter_start=?,meter_end=?,soc_start=?,soc_end=?,kwh=?,price_kwh=?,cost=?,photo_start=?,photo_end=?,note=?,status=? WHERE id=?')
+    .run(c.vehicle_id, c.start_at, c.end_at, c.meter_start, c.meter_end === '' ? null : c.meter_end, c.soc_start, c.soc_end === '' ? null : c.soc_end, c.kwh, c.price_kwh, c.cost, c.photo_start, c.photo_end, c.note, c.status, req.params.id);
   res.json(db.prepare('SELECT * FROM charging WHERE id=?').get(req.params.id));
 });
 // ---------- Raten & Kredite ----------

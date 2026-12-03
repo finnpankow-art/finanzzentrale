@@ -315,9 +315,19 @@ async function readSevenSegment(file) {
   return results;
 }
 
-export async function readMeter(file) {
+// kind='meter': Zählerstand (große Zahl) · kind='percent': Akkustand 0–100 % (Auto-Display / App)
+export async function readMeter(file, kind = 'meter') {
+  const pct = kind === 'percent';
   const cands = new Map();
   const add = (txt, weight) => {
+    if (pct) {
+      // Zahlen direkt vor einem %-Zeichen zählen deutlich mehr
+      for (const m of txt.matchAll(/(\d{1,3})(\s*%)?/g)) {
+        const v = +m[1]; if (v > 100) continue;
+        cands.set(v, (cands.get(v) || 0) + weight * (m[2] ? 3 : 1));
+      }
+      return;
+    }
     const m = txt.match(/\d{3,}(?:[.,]\d{1,3})?/); if (!m) return;
     const v = parseFloat(m[0].replace(',', '.')); if (!Number.isFinite(v)) return;
     cands.set(v, (cands.get(v) || 0) + weight);
@@ -330,9 +340,9 @@ export async function readMeter(file) {
     const out = [];
     for (const v of [{ binarize: true, k: 0.15 }, { binarize: true, invert: true, k: 0.15 }, { binarize: false }]) {
       let buf; try { buf = await prepare(file, { target: 1600, ...v }); } catch { buf = file; }
-      await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, tessedit_char_whitelist: '0123456789.,', user_defined_dpi: '300' });
+      await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, tessedit_char_whitelist: pct ? '0123456789%' : '0123456789.,', user_defined_dpi: '300' });
       const { data } = await w.recognize(buf, {}, { blocks: true });
-      const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => ({ t: l.text.replace(/\s+/g, ''), h: l.bbox.y1 - l.bbox.y0 })).filter(l => /\d{3,}/.test(l.t));
+      const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => ({ t: l.text.replace(/\s+/g, ''), h: l.bbox.y1 - l.bbox.y0 })).filter(l => pct ? /\d/.test(l.t) : /\d{3,}/.test(l.t));
       out.push(...lines);
     }
     await w.setParameters({ tessedit_char_whitelist: '' });
@@ -343,4 +353,31 @@ export async function readMeter(file) {
   for (const l of raws) add(l.t, 1 + 2 * (l.h / maxH) ** 3);
   const best = [...cands.entries()].sort((a, b) => b[1] - a[1])[0];
   return { value: best ? best[0] : null, raw: [...seg, ...raws.map(l => l.t)].join(' | ').slice(0, 200) };
+}
+
+// Aufnahmezeitpunkt aus den EXIF-Daten eines JPEG-Fotos (DateTimeOriginal) – z. B. für Fotos aus der Galerie
+export function photoTakenAt(file) {
+  try {
+    const b = fs.readFileSync(file);
+    if (b[0] !== 0xff || b[1] !== 0xd8) return null;
+    let o = 2;
+    while (o + 4 < b.length && b[o] === 0xff) {
+      const marker = b[o + 1], len = b.readUInt16BE(o + 2);
+      if (marker === 0xe1 && b.toString('latin1', o + 4, o + 10) === 'Exif\0\0') {
+        const t = o + 10, le = b.toString('latin1', t, t + 2) === 'II';
+        const u16 = x => le ? b.readUInt16LE(x) : b.readUInt16BE(x), u32 = x => le ? b.readUInt32LE(x) : b.readUInt32BE(x);
+        const ifd = (start, want) => { const out = {}; const n = u16(t + start); for (let i = 0; i < n; i++) { const e = t + start + 2 + i * 12; const tag = u16(e); if (want.includes(tag)) out[tag] = { type: u16(e + 2), cnt: u32(e + 4), val: u32(e + 8) }; } return out; };
+        const str = e => e && e.type === 2 ? b.toString('latin1', t + e.val, t + e.val + e.cnt - 1) : null;
+        const ifd0 = ifd(u32(t + 4), [0x8769, 0x0132]);
+        let dt = null;
+        if (ifd0[0x8769]) dt = str(ifd(ifd0[0x8769].val, [0x9003])[0x9003]);
+        dt = dt || str(ifd0[0x0132]);
+        const m = dt && dt.match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d)/);
+        return m && +m[1] > 2000 ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}` : null;
+      }
+      if (marker === 0xda) break;
+      o += 2 + len;
+    }
+  } catch { /* kein lesbares EXIF */ }
+  return null;
 }

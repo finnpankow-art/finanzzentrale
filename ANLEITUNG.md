@@ -36,6 +36,13 @@ Schließt du das Fenster, läuft die App im Hintergrund weiter (Symbol in der Me
 
 Im Scanner: Rechnung fotografieren → die Ecken werden automatisch erkannt und das Bild gerade gerückt (Modus Dokument / Graustufen / Farbe) → weitere Seiten möglich → **Als PDF speichern**. Das PDF wird erkannt (Händler, Datum, Betrag, USt) und im passenden Steuerjahr abgelegt. Von dort aus geht auch der **Zählerstand** fürs E-Auto.
 
+### E-Auto laden
+Tippe auf **Laden starten**: Im selben Fenster wählst du das Auto und ob du den Akkustand in % oder einen kWh-Zähler abliest – das wird pro Auto gespeichert und beim nächsten Mal vorausgewählt. Dann Foto machen oder aus der Galerie hochladen. Hast du mehrere Autos, kannst du oben eins auswählen, um nur dessen Ladevorgänge und Summen zu sehen („Alle Autos“ zeigt alles zusammen). Mehrere Autos können gleichzeitig laden. Die Messarten:
+- **Akkustand in %** (für Autos ohne kWh-Zähler): Akkugröße in kWh eintragen (nutzbare Kapazität, z. B. 75). Vor dem Laden den Akkustand im Auto-Display oder in der Auto-App fotografieren, danach noch einmal. Die App rechnet: (Prozent nachher − vorher) × Akkugröße. Optional kannst du Ladeverluste in % eintragen (typisch 10–15 %), weil aus der Steckdose mehr Strom kommt, als im Akku ankommt.
+- **kWh-Zähler** (Wallbox oder Stromzähler): Zählerstand vorher und nachher fotografieren.
+
+Statt direkt zu fotografieren, kannst du auch **„Foto aus Galerie“** wählen: Fotos mit der normalen Handy-Kamera machen und später hochladen, wenn der PC an ist. Der Zeitpunkt wird aus dem Foto übernommen und lässt sich vor dem Speichern ändern.
+
 ## Umsätze & Rechnungen selbst eintragen
 
 Über **＋ Neu** (Übersicht) oder im Scanner:

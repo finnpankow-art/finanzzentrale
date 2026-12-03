@@ -139,6 +139,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS bank_connections (
 const addCols = (t, cols) => { for (const c of cols) { try { db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); } catch { /* vorhanden */ } } };
 addCols('accounts', ['connection_id INTEGER', 'fints_ref TEXT', 'balance REAL', 'balance_date TEXT']);
 addCols('receipts', ['paid INTEGER DEFAULT 1', 'due_date TEXT', 'pages INTEGER DEFAULT 1']);
+// E-Auto: Messung über Akkustand in % (Akkugröße je Auto) oder über einen kWh-Zähler
+addCols('vehicles', ["measure TEXT DEFAULT 'percent'", 'battery_kwh REAL', 'loss_pct REAL DEFAULT 0']);
+addCols('charging', ["mode TEXT DEFAULT 'meter'", 'soc_start REAL', 'soc_end REAL', 'battery_kwh REAL', 'loss_pct REAL']);
 db.exec(`CREATE TABLE IF NOT EXISTS debts (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT DEFAULT 'installment', creditor TEXT DEFAULT '',
   total REAL NOT NULL, paid REAL DEFAULT 0, rate REAL, interval TEXT DEFAULT 'monthly', start_date TEXT, end_date TEXT,

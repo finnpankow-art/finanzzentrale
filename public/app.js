@@ -917,70 +917,186 @@ ROUTES.mehr = async main => {
 };
 
 // ---------- E-Auto laden ----------
-async function meterPhoto(label) {
+const localIso = (t = Date.now()) => new Date(t - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+// Foto vom Zähler (kWh) oder vom Akkustand (%) – direkt mit der Kamera oder ein vorhandenes Foto aus der Galerie / vom PC
+// opts.cars: beim Laden-Start Auto und Messart gleich im selben Fenster wählen (wird pro Auto gespeichert)
+async function meterPhoto(label, kind = 'meter', opts = {}) {
+  const cars = opts.cars || null, busyIds = opts.busyIds || new Set();
+  let pct = kind === 'percent';
   return new Promise(resolve => {
     const m = modal(`${mhead(label)}
-      <p class="muted small" style="margin-top:-8px">Fotografiere den Zählerstand (Wallbox oder Stromzähler). Die App liest die Zahl – bitte kurz prüfen.</p>
-      <button class="bigbtn" id="cam">${I('camera', 'xl')}Zähler fotografieren</button><input type="file" id="f" accept="image/*" capture="environment" hidden>
+      ${cars ? `<div class="grid" style="gap:10px;margin-bottom:14px">
+        <label class="f">Welches Auto?<select id="car">${cars.map(v => `<option value="${v.id}" ${busyIds.has(v.id) ? 'disabled' : ''} ${v.id == opts.sel ? 'selected' : ''}>${esc(v.name)}${v.plate ? ' · ' + esc(v.plate) : ''}${busyIds.has(v.id) ? ' (lädt schon)' : ''}</option>`).join('')}</select></label>
+        <div class="f" style="display:grid;gap:6px"><span>Was liest du ab?</span><div class="seg" id="ms" style="justify-self:start"><button data-m="percent">Akkustand in %</button><button data-m="meter">kWh-Zähler</button></div></div>
+        <label class="f" id="bk">Akkugröße des Autos in kWh<input id="bat" inputmode="decimal" placeholder="z. B. 75"></label>
+        <p class="small muted" style="margin:0" id="msh"></p></div>` : ''}
+      <p class="muted small" id="hint" style="margin-top:${cars ? '0' : '-8px'}"></p>
+      <div class="grid" style="gap:10px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><button class="bigbtn" id="cam" style="padding:20px 8px;text-align:center">${I('camera', 'xl')}Jetzt fotografieren</button><button class="bigbtn" id="gal" style="padding:20px 8px;text-align:center">${I('upload', 'xl')}Foto aus Galerie</button></div>
+      <input type="file" id="fc" accept="image/*" capture="environment" hidden><input type="file" id="fg" accept="image/*" hidden>
       <img id="pv" class="preview" style="height:220px;margin-top:12px;display:none">
-      <label class="f" style="margin-top:14px">Zählerstand in kWh<input id="v" inputmode="decimal" placeholder="z. B. 12345,6" style="font-size:22px;font-weight:650"></label>
-      <div class="mf"><button data-close>Abbrechen</button><button class="primary" id="ok">Übernehmen</button></div>`, { onClose: () => resolve(null) });
-    let file = null;
-    $('#cam', m.el).onclick = () => $('#f', m.el).click();
-    $('#f', m.el).onchange = async e => {
-      const f = e.target.files[0]; if (!f) return;
-      $('#pv', m.el).src = URL.createObjectURL(f); $('#pv', m.el).style.display = 'block';
-      $('#v', m.el).value = ''; $('#v', m.el).placeholder = 'lese Zählerstand …';
-      const fd = new FormData(); fd.append('photo', f);
-      try { const r = await api('/api/ocr/meter', { method: 'POST', body: fd }); file = r.file; if (r.value != null) $('#v', m.el).value = String(r.value).replace('.', ','); $('#v', m.el).placeholder = r.value == null ? 'nicht erkannt – bitte eintippen' : ''; }
-      catch (er) { toast(er.message); }
+      <label class="f" style="margin-top:14px"><span id="vl"></span><input id="v" inputmode="decimal" style="font-size:22px;font-weight:650"></label>
+      <label class="f">Zeitpunkt<input id="at" type="datetime-local" value="${localIso()}"></label>
+      <div class="mf"><button data-close>Abbrechen</button><button class="primary" id="ok">${cars ? 'Laden starten' : 'Übernehmen'}</button></div>`, { onClose: () => resolve(null) });
+    let file = null, busy = false;
+    const car = () => cars?.find(v => v.id == $('#car', m.el).value);
+    const paint = () => {
+      $('#hint', m.el).textContent = (pct ? 'Fotografiere den Akkustand im Auto-Display oder in der Auto-App.' : 'Fotografiere den Zählerstand (Wallbox oder Stromzähler).') + ' Die App liest die Zahl – bitte kurz prüfen. Ein Foto, das du schon gemacht hast, kannst du auch aus der Galerie nehmen.';
+      $('#vl', m.el).textContent = pct ? 'Akkustand in %' : 'Zählerstand in kWh';
+      if (!$('#v', m.el).value) $('#v', m.el).placeholder = pct ? 'z. B. 35' : 'z. B. 12345,6';
+      if (cars) {
+        $$('#ms button', m.el).forEach(b => b.classList.toggle('on', (b.dataset.m === 'percent') === pct));
+        $('#bk', m.el).style.display = pct ? 'grid' : 'none';
+        $('#msh', m.el).textContent = pct ? 'Die App rechnet: (Akkustand nachher − vorher) × Akkugröße. Wird für dieses Auto gespeichert.' : 'Die App rechnet: Zählerstand nachher − vorher. Wird für dieses Auto gespeichert.';
+      }
     };
-    $('#ok', m.el).onclick = () => { const v = num($('#v', m.el).value); if (v == null) return toast('Bitte Zählerstand eintragen'); m.el.parentElement.remove(); resolve({ value: v, file }); };
+    if (cars) {
+      // Auto gewählt → dessen gespeicherte Messart und Akkugröße übernehmen
+      const loadCar = () => { const v = car(); if (!v) return; pct = v.measure !== 'meter'; $('#bat', m.el).value = v.battery_kwh ? String(v.battery_kwh).replace('.', ',') : ''; paint(); };
+      $('#car', m.el).onchange = loadCar;
+      $$('#ms button', m.el).forEach(b => b.onclick = () => { pct = b.dataset.m === 'percent'; paint(); });
+      if (!car() || busyIds.has(car().id)) { const free = cars.find(v => !busyIds.has(v.id)); if (free) $('#car', m.el).value = free.id; }
+      loadCar();
+    } else paint();
+    $('#cam', m.el).onclick = () => $('#fc', m.el).click();
+    $('#gal', m.el).onclick = () => $('#fg', m.el).click();
+    const take = async (f, fromGallery) => {
+      if (!f) return;
+      $('#pv', m.el).src = URL.createObjectURL(f); $('#pv', m.el).style.display = 'block';
+      $('#v', m.el).value = ''; $('#v', m.el).placeholder = pct ? 'lese Akkustand …' : 'lese Zählerstand …';
+      // Galerie-Foto: Zeitpunkt der Aufnahme übernehmen (genauer liefert ihn gleich der Server aus den Fotodaten)
+      if (fromGallery && f.lastModified) $('#at', m.el).value = localIso(f.lastModified);
+      const fd = new FormData(); fd.append('kind', pct ? 'percent' : 'meter'); fd.append('photo', f);
+      busy = true; $('#ok', m.el).disabled = true;
+      try {
+        const r = await api('/api/ocr/meter', { method: 'POST', body: fd }); file = r.file;
+        if (r.taken_at) $('#at', m.el).value = r.taken_at;
+        if (r.value != null) $('#v', m.el).value = String(r.value).replace('.', ',');
+        $('#v', m.el).placeholder = r.value == null ? 'nicht erkannt – bitte eintippen' : '';
+      } catch (er) { toast(er.message); }
+      finally { busy = false; $('#ok', m.el).disabled = false; }
+    };
+    $('#fc', m.el).onchange = e => take(e.target.files[0], false);
+    $('#fg', m.el).onchange = e => take(e.target.files[0], true);
+    $('#ok', m.el).onclick = () => {
+      if (busy) return;
+      const out = {};
+      if (cars) {
+        const v = car(); if (!v) return toast('Bitte ein Auto auswählen');
+        if (busyIds.has(v.id)) return toast(`Für ${v.name} läuft schon ein Ladevorgang`);
+        const bat = num($('#bat', m.el).value);
+        if (pct && !(bat > 0 && bat < 300)) return toast('Bitte die Akkugröße in kWh eintragen (z. B. 75)');
+        Object.assign(out, { vehicle: v, measure: pct ? 'percent' : 'meter', battery_kwh: pct ? bat : v.battery_kwh });
+      }
+      const val = num($('#v', m.el).value); if (val == null) return toast(pct ? 'Bitte Akkustand eintragen' : 'Bitte Zählerstand eintragen');
+      if (pct && (val < 0 || val > 100)) return toast('Akkustand muss zwischen 0 und 100 % liegen');
+      const at = $('#at', m.el).value || localIso();
+      m.el.parentElement.remove(); resolve({ value: val, file, at, ...out });
+    };
   });
+}
+// Auto anlegen / bearbeiten (Name, Kennzeichen, Messart, Akkugröße, Ladeverluste)
+function vehicleDialog(v, done) {
+  v = v || { name: '', plate: '', business: 1, measure: 'percent', battery_kwh: null, loss_pct: 0 };
+  const m = modal(`${mhead(v.id ? 'Auto bearbeiten' : 'Auto hinzufügen')}
+    <div class="grid">
+      <label class="f">Name<input id="vn" value="${esc(v.name || '')}" placeholder="z. B. Tesla Model 3"></label>
+      <label class="f">Kennzeichen<input id="vp" value="${esc(v.plate || '')}"></label>
+      <label class="row small"><input type="checkbox" id="vb" ${v.business ? 'checked' : ''}> Firmenwagen</label>
+      <label class="f">Wie wird gemessen?<select id="vm">
+        <option value="percent" ${v.measure !== 'meter' ? 'selected' : ''}>Akkustand in % (Foto vom Auto-Display)</option>
+        <option value="meter" ${v.measure === 'meter' ? 'selected' : ''}>kWh-Zähler (Wallbox / Stromzähler)</option></select></label>
+      <div id="pctf" class="grid">
+        <label class="f">Akkugröße (nutzbare Kapazität) in kWh<input id="vk" inputmode="decimal" value="${v.battery_kwh != null ? String(v.battery_kwh).replace('.', ',') : ''}" placeholder="z. B. 75"></label>
+        <label class="f">Ladeverluste in % (optional)<input id="vl" inputmode="decimal" value="${String(v.loss_pct || 0).replace('.', ',')}"></label>
+        <p class="small muted" style="margin:0">Die App rechnet: (Akkustand nachher − vorher) × Akkugröße. Beim Laden geht etwas Strom als Wärme verloren – aus der Steckdose kommt meist 10–15 % mehr, als im Akku ankommt. Willst du das berücksichtigen, trag hier z. B. 10 ein.</p></div>
+    </div>
+    <div class="mf"><button data-close>Abbrechen</button><button class="primary" id="ok">Speichern</button></div>`, { onClose: () => { if (!saved) done?.(null); } });
+  let saved = null;
+  const sync = () => { $('#pctf', m.el).style.display = $('#vm', m.el).value === 'percent' ? 'grid' : 'none'; };
+  $('#vm', m.el).onchange = sync; sync();
+  $('#ok', m.el).onclick = async () => {
+    const body = { name: $('#vn', m.el).value.trim(), plate: $('#vp', m.el).value.trim(), business: $('#vb', m.el).checked ? 1 : 0, measure: $('#vm', m.el).value,
+      battery_kwh: num($('#vk', m.el).value), loss_pct: num($('#vl', m.el).value) || 0 };
+    if (!body.name) return toast('Bitte einen Namen eintragen');
+    if (body.measure === 'percent' && !(body.battery_kwh > 0 && body.battery_kwh < 300)) return toast('Bitte die Akkugröße in kWh eintragen (z. B. 75)');
+    if (body.loss_pct < 0 || body.loss_pct > 50) return toast('Ladeverluste bitte zwischen 0 und 50 %');
+    saved = v.id ? await put('/api/vehicles/' + v.id, body) : await post('/api/vehicles', body);
+    m.close(); toast('Gespeichert'); done?.(saved);
+  };
 }
 ROUTES.laden = async main => {
   await loadMeta();
   const year = new Date().getFullYear();
-  const rows = await api('/api/charging');
-  const open = rows.find(r => r.status === 'open');
+  const all = await api('/api/charging');
+  const vs = S.meta.vehicles;
+  // Ausgewähltes Auto (wird gemerkt). 'all' = alle Autos zusammen ansehen
+  let sel = (() => { try { return localStorage.getItem('ladenCar'); } catch { return null; } })();
+  if (sel !== 'all' && !vs.some(v => String(v.id) === sel)) sel = vs[0] ? String(vs[0].id) : 'all';
+  if (vs.length < 2 && sel === 'all' && vs[0]) sel = String(vs[0].id);
+  const car = sel === 'all' ? null : vs.find(v => String(v.id) === sel);
+  const rows = car ? all.filter(r => r.vehicle_id === car.id) : all;
+  const opens = rows.filter(r => r.status === 'open');
   const ys = rows.filter(r => r.status === 'done' && r.start_at?.startsWith(String(year)));
   const sum = ys.reduce((a, r) => ({ kwh: a.kwh + r.kwh, cost: a.cost + r.cost }), { kwh: 0, cost: 0 });
   const kwh = v => (v ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  const pc = v => (v ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' %';
+  const vInfo = v => v.measure === 'meter' ? 'misst per kWh-Zähler' : v.battery_kwh ? `Akku ${kwh(v.battery_kwh)} kWh${v.loss_pct ? ` · +${kwh(v.loss_pct)} % Ladeverluste` : ''}` : '<span style="color:var(--neg,#dc2626)">Akkugröße fehlt</span>';
+  const readout = r => r.mode === 'percent' ? `${pc(r.soc_start)} → ${r.soc_end != null ? pc(r.soc_end) : '…'}` : `${kwh(r.meter_start)} → ${r.meter_end != null ? kwh(r.meter_end) : '…'}`;
+  const running = r => `<div class="row" style="flex-wrap:wrap"><div class="ico inv">${I('zap')}</div><div class="grow" style="min-width:200px"><b>${esc(r.vehicle_name || 'Auto')} lädt</b><div class="small muted">seit ${dtt(r.start_at)} · ${r.mode === 'percent' ? `Akku vorher ${pc(r.soc_start)} (${kwh(r.battery_kwh)} kWh)` : `Start ${kwh(r.meter_start)} kWh`} · Preis ${eur(r.price_kwh)}/kWh</div></div><button class="primary" data-end="${r.id}">${I('camera', 'sm')}Laden beenden</button><button class="ghost sm danger" data-cancel="${r.id}">Verwerfen</button></div>`;
+  const anyOpen = vid => all.some(r => r.status === 'open' && r.vehicle_id === vid);
+  const busyIds = new Set(all.filter(r => r.status === 'open').map(r => r.vehicle_id));
+  const freeCars = vs.filter(v => !busyIds.has(v.id));
+  const multi = vs.length > 1;
   main.innerHTML = `<div class="head"><h1 class="grow">E-Auto laden</h1><div class="row nowrap" title="Gilt für neue Ladevorgänge. Bereits erfasste behalten ihren Preis."><span class="muted small">Strompreis</span><input id="price" inputmode="decimal" value="${String(S.meta.settings.kwh_price).replace('.', ',')}" style="width:90px;text-align:right;font-weight:650"><span class="small">€/kWh</span></div></div>
-    <div class="card" style="margin-bottom:14px">${open
-      ? `<div class="row"><div class="ico inv">${I('zap')}</div><div class="grow"><b>Ladevorgang läuft</b><div class="small muted">seit ${dtt(open.start_at)} · Start ${kwh(open.meter_start)} kWh · Preis ${eur(open.price_kwh)}/kWh</div></div><button class="primary" id="end">${I('camera', 'sm')}Laden beenden</button><button class="ghost sm danger" id="cancel">Verwerfen</button></div>`
-      : `<div class="row"><div class="ico">${I('gauge')}</div><div class="grow"><b>Neuer Ladevorgang</b><div class="small muted">Foto vom Zähler <b>vor</b> dem Einstecken, später Foto <b>danach</b> – die Kosten werden berechnet.</div></div>
-         ${S.meta.vehicles.length > 1 ? `<select id="veh" style="width:auto">${S.meta.vehicles.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join('')}</select>` : ''}<button class="primary" id="start">${I('camera', 'sm')}Laden starten</button></div>`}</div>
+    ${multi ? `<div style="overflow-x:auto;contain:inline-size;margin-bottom:14px;-webkit-overflow-scrolling:touch"><div class="seg" id="cars" style="white-space:nowrap">${vs.map(v => `<button data-car="${v.id}" class="${String(v.id) === sel ? 'on' : ''}">${I('car', 'sm')}${esc(v.name)}${anyOpen(v.id) ? ' <span title="lädt gerade">⚡</span>' : ''}</button>`).join('')}<button data-car="all" class="${sel === 'all' ? 'on' : ''}">Alle Autos</button></div></div>` : ''}
+    <div class="card" style="margin-bottom:14px;display:grid;gap:14px">${opens.map(running).join('')}${freeCars.length
+      ? `<div class="row" style="flex-wrap:wrap"><div class="ico">${I('gauge')}</div><div class="grow" style="min-width:200px"><b>Neuer Ladevorgang</b><div class="small muted">Auto wählen, Foto vom Akkustand bzw. Zähler <b>vor</b> dem Laden machen oder aus der Galerie hochladen – später Foto <b>danach</b>. kWh und Kosten rechnet die App aus.</div></div><button class="primary" id="start">${I('camera', 'sm')}Laden starten</button></div>`
+      : vs.length ? '' : `<div class="row"><div class="grow small muted">Noch kein Auto eingetragen.</div><button class="primary" id="start">${I('plus', 'sm')}Auto hinzufügen</button></div>`}</div>
     <div class="grid g3" style="margin-bottom:14px">
-      <div class="card kpi"><div class="lbl">${I('zap', 'sm')}Geladen ${year}</div><div class="val num">${kwh(sum.kwh)} kWh</div><div class="sub">${ys.length} Ladevorgänge</div></div>
+      <div class="card kpi"><div class="lbl">${I('zap', 'sm')}Geladen ${year}${car && multi ? ` · ${esc(car.name)}` : ''}</div><div class="val num">${kwh(sum.kwh)} kWh</div><div class="sub">${ys.length} Ladevorgänge</div></div>
       <div class="card kpi"><div class="lbl">${I('wallet', 'sm')}Stromkosten ${year}</div><div class="val num">${eur(sum.cost)}</div><div class="sub">absetzbar / erstattungsfähig</div></div>
       <div class="card kpi"><div class="lbl">${I('bars', 'sm')}Ø pro Ladung</div><div class="val num">${ys.length ? eur(sum.cost / ys.length) : '–'}</div><div class="sub">${ys.length ? kwh(sum.kwh / ys.length) + ' kWh' : ''}</div></div></div>
-    <div class="card pad0"><div style="overflow:auto"><table><thead><tr><th>Start</th><th class="hide-m">Fahrzeug</th><th class="hide-m">Zähler</th><th>kWh</th><th class="hide-m">€/kWh</th><th class="right">Kosten</th><th></th></tr></thead><tbody>
-      ${rows.filter(r => r.status === 'done').map(r => `<tr><td class="small">${dtt(r.start_at)}</td><td class="hide-m small">${esc(r.vehicle_name || '')}</td><td class="small num hide-m">${kwh(r.meter_start)} → ${kwh(r.meter_end)}</td><td class="num">${kwh(r.kwh)}</td><td class="hide-m num small">${eur(r.price_kwh)}</td><td class="num right"><b>${eur(r.cost)}</b></td>
-        <td class="right nowrap">${r.photo_start ? `<a href="${fileUrl(r.photo_start)}" target="_blank" title="Foto vorher">${I('camera', 'sm')}</a>` : ''} ${r.photo_end ? `<a href="${fileUrl(r.photo_end)}" target="_blank" title="Foto nachher">${I('camera', 'sm')}</a>` : ''} <button class="sm ghost icon-btn" data-del="${r.id}">${I('trash', 'sm')}</button></td></tr>`).join('') || `<tr><td colspan="7"><div class="empty">${I('zap')}<div>Noch keine Ladevorgänge</div></div></td></tr>`}
+    <div class="card pad0" style="margin-bottom:14px"><div style="overflow:auto;contain:inline-size"><table><thead><tr><th>Start</th>${car ? '' : '<th>Auto</th>'}<th class="hide-m">Akku / Zähler</th><th>kWh</th><th class="hide-m">€/kWh</th><th class="right">Kosten</th><th></th></tr></thead><tbody>
+      ${rows.filter(r => r.status === 'done').map(r => `<tr><td class="small">${dtt(r.start_at)}</td>${car ? '' : `<td class="small">${esc(r.vehicle_name || '–')}</td>`}<td class="small num hide-m">${readout(r)}</td><td class="num">${kwh(r.kwh)}</td><td class="hide-m num small">${eur(r.price_kwh)}</td><td class="num right"><b>${eur(r.cost)}</b></td>
+        <td class="right nowrap">${r.photo_start ? `<a href="${fileUrl(r.photo_start)}" target="_blank" title="Foto vorher">${I('camera', 'sm')}</a>` : ''} ${r.photo_end ? `<a href="${fileUrl(r.photo_end)}" target="_blank" title="Foto nachher">${I('camera', 'sm')}</a>` : ''} <button class="sm ghost icon-btn" data-del="${r.id}">${I('trash', 'sm')}</button></td></tr>`).join('') || `<tr><td colspan="7"><div class="empty">${I('zap')}<div>Noch keine Ladevorgänge${car && multi ? ` für ${esc(car.name)}` : ''}</div></div></td></tr>`}
     </tbody></table></div></div>
+    <div class="card" style="margin-bottom:14px"><div class="row"><h2 class="grow" style="margin:0">${I('car', 'sm')} Autos</h2><button class="sm" id="vadd">${I('plus', 'sm')}Auto hinzufügen</button></div>
+      <div class="list" style="margin-top:8px">${vs.map(v => `<div class="it"><div class="ico">${I('car', 'sm')}</div><div class="grow"><b>${esc(v.name)}</b><div class="small muted">${esc(v.plate || '')}${v.plate ? ' · ' : ''}${vInfo(v)}</div></div><button class="sm ghost" data-ve="${v.id}">Bearbeiten</button></div>`).join('') || '<div class="small muted">Noch kein Auto eingetragen.</div>'}</div></div>
     <p class="small muted">Die Ladevorgänge eines Jahres liegen beim „Export fürs Finanzamt“ als Ladeprotokoll (CSV + Fotos) bei. Für Firmenwagen: Erstattung des zu Hause geladenen Stroms bzw. Betriebsausgabe – Details mit Steuerberater:in klären.</p>`;
   const rerender = () => ROUTES.laden(main);
+  $$('[data-car]').forEach(b => b.onclick = () => { try { localStorage.setItem('ladenCar', b.dataset.car); } catch { /* egal */ } rerender(); });
   $('#price').onchange = async e => {
     const v = num(e.target.value); if (v == null || v <= 0) return toast('Bitte gültigen Preis eingeben');
     await put('/api/settings', { kwh_price: v }); S.meta.settings.kwh_price = v; toast(`Neuer Strompreis ${eur(v)}/kWh – gilt ab dem nächsten Ladevorgang`, 3500);
   };
-  if (open) {
-    $('#end').onclick = async () => {
-      const r = await meterPhoto('Zählerstand nach dem Laden'); if (!r) return;
-      if (r.value < open.meter_start) return toast('Endstand ist kleiner als Startstand – bitte prüfen');
-      // Preis steht seit dem Start des Ladevorgangs fest (spätere Preisänderungen wirken nicht rückwirkend)
-      const res = await put('/api/charging/' + open.id, { meter_end: r.value, photo_end: r.file });
+  $('#vadd').onclick = () => vehicleDialog(null, x => { if (!x) return; try { localStorage.setItem('ladenCar', String(x.id)); } catch { /* egal */ } rerender(); });
+  $$('[data-ve]').forEach(b => b.onclick = () => vehicleDialog(vs.find(v => v.id == b.dataset.ve), x => x && rerender()));
+  $$('[data-end]').forEach(b => b.onclick = async () => {
+    const open = all.find(r => r.id == b.dataset.end); const pct = open.mode === 'percent';
+    const r = await meterPhoto(`${pct ? 'Akkustand' : 'Zählerstand'} nach dem Laden${open.vehicle_name ? ' – ' + open.vehicle_name : ''}`, open.mode); if (!r) return;
+    if (r.value < (pct ? open.soc_start : open.meter_start)) return toast(pct ? 'Akkustand danach ist kleiner als vorher – bitte prüfen' : 'Endstand ist kleiner als Startstand – bitte prüfen');
+    if (r.at < open.start_at) return toast('Der Zeitpunkt liegt vor dem Start des Ladevorgangs – bitte prüfen');
+    // Preis und Akkugröße stehen seit dem Start des Ladevorgangs fest (spätere Änderungen wirken nicht rückwirkend)
+    try {
+      const res = await put('/api/charging/' + open.id, pct ? { soc_end: r.value, photo_end: r.file, end_at: r.at } : { meter_end: r.value, photo_end: r.file, end_at: r.at });
       toast(`${kwh(res.kwh)} kWh geladen = ${eur(res.cost)}`, 5000); rerender();
-    };
-    $('#cancel').onclick = async () => { if (confirm('Laufenden Ladevorgang verwerfen?')) { await del('/api/charging/' + open.id); rerender(); } };
-  } else {
-    $('#start').onclick = async () => {
-      const r = await meterPhoto('Zählerstand vor dem Laden'); if (!r) return;
-      await post('/api/charging', { meter_start: r.value, photo_start: r.file, vehicle_id: $('#veh')?.value || S.meta.vehicles[0]?.id, start_at: new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) });
-      toast('Ladevorgang gestartet – danach einfach „Laden beenden“ tippen.', 4500); rerender();
-    };
-  }
+    } catch (e) { toast(e.message, 5000); }
+  });
+  $$('[data-cancel]').forEach(b => b.onclick = async () => { if (confirm('Laufenden Ladevorgang verwerfen?')) { await del('/api/charging/' + b.dataset.cancel); rerender(); } });
+  if ($('#start')) $('#start').onclick = async () => {
+    if (!vs.length) return vehicleDialog(null, x => { if (!x) return; try { localStorage.setItem('ladenCar', String(x.id)); } catch { /* egal */ } rerender(); });
+    const pre = car && !busyIds.has(car.id) ? car : freeCars[0];
+    const r = await meterPhoto('Laden starten', pre.measure === 'meter' ? 'meter' : 'percent', { cars: vs, sel: pre.id, busyIds }); if (!r) return;
+    try {
+      // Messart / Akkugröße geändert → fürs Auto speichern, damit es beim nächsten Mal schon passt
+      if (r.measure !== (r.vehicle.measure === 'meter' ? 'meter' : 'percent') || (r.measure === 'percent' && r.battery_kwh !== r.vehicle.battery_kwh))
+        await put('/api/vehicles/' + r.vehicle.id, { measure: r.measure, battery_kwh: r.battery_kwh });
+      const pct = r.measure === 'percent';
+      await post('/api/charging', { vehicle_id: r.vehicle.id, mode: r.measure, [pct ? 'soc_start' : 'meter_start']: r.value, photo_start: r.file, start_at: r.at });
+      if (sel !== 'all') { try { localStorage.setItem('ladenCar', String(r.vehicle.id)); } catch { /* egal */ } }
+      toast(`${r.vehicle.name}: Ladevorgang gestartet – danach einfach „Laden beenden“ tippen.`, 4500); rerender();
+    } catch (e) { toast(e.message, 5000); }
+  };
   $$('[data-del]').forEach(b => b.onclick = async () => { if (confirm('Ladevorgang löschen?')) { await del('/api/charging/' + b.dataset.del); rerender(); } });
 };
 
@@ -1332,8 +1448,8 @@ ROUTES.einstellungen = async main => {
         <label class="f">FinTS-Produkt-ID (für Live-Bankanbindung)<input name="fints_product_id" value="${esc(s.fints_product_id)}" placeholder="nach kostenloser Registrierung auf fints.org"></label>
         <label class="f">Automatischer Bankabgleich alle … Stunden<input name="sync_hours" type="number" min="1" max="48" value="${s.sync_hours}"></label>
         <button class="primary" id="save" style="justify-self:start">Speichern</button></div></div>
-      <div class="card"><h2>${I('car', 'sm')} Fahrzeuge</h2><div class="list">${S.meta.vehicles.map(v => `<div class="it"><div class="ico">${I('car', 'sm')}</div><div class="grow"><b>${esc(v.name)}</b><div class="small muted">${esc(v.plate)} ${v.business ? '· Firmenwagen' : '· privat'}</div></div><button class="sm ghost icon-btn" data-v="${v.id}">${I('trash', 'sm')}</button></div>`).join('')}</div>
-        <div class="row" style="margin-top:10px"><input id="vn" placeholder="Name" style="flex:2"><input id="vp" placeholder="Kennzeichen" style="flex:1"><label class="row small"><input type="checkbox" id="vb" checked> Firma</label><button id="va" class="icon-btn">${I('plus', 'sm')}</button></div></div>
+      <div class="card"><h2>${I('car', 'sm')} Fahrzeuge</h2><div class="list">${S.meta.vehicles.map(v => `<div class="it"><div class="ico">${I('car', 'sm')}</div><div class="grow"><b>${esc(v.name)}</b><div class="small muted">${esc(v.plate)} ${v.business ? '· Firmenwagen' : '· privat'}${v.measure === 'meter' ? ' · kWh-Zähler' : v.battery_kwh ? ` · Akku ${String(v.battery_kwh).replace('.', ',')} kWh` : ' · Akkugröße fehlt'}</div></div><button class="sm ghost" data-ve="${v.id}">Bearbeiten</button><button class="sm ghost icon-btn" data-v="${v.id}">${I('trash', 'sm')}</button></div>`).join('')}</div>
+        <button id="va" class="sm" style="margin-top:10px">${I('plus', 'sm')}Auto hinzufügen</button></div>
       <div class="card"><h2>${I('upload', 'sm')} Eigene Cloud (Spiegel)</h2>
         <p class="small muted">Rechnungen und Datensicherung werden automatisch in einen Ordner <b>deiner</b> Cloud kopiert (iCloud Drive, Google Drive, OneDrive, Dropbox, NAS …) – nicht auf fremde Server. Dort entsteht <code>Finanzzentrale/Belege/Steuerjahr …</code>.</p>
         <div id="cloud" class="small muted">Lade …</div></div>
@@ -1353,7 +1469,8 @@ ROUTES.einstellungen = async main => {
       <div class="mf"><button data-close>Abbrechen</button><button class="primary" id="ok">Ändern</button></div>`);
     $('#ok', m.el).onclick = async () => { try { await put('/api/profile', formData(m.el)); m.close(); toast('Passwort geändert'); } catch (e) { $('#e', m.el).textContent = e.message; } };
   };
-  $('#va').onclick = async () => { if (!$('#vn').value) return; await post('/api/vehicles', { name: $('#vn').value, plate: $('#vp').value, business: $('#vb').checked ? 1 : 0 }); ROUTES.einstellungen(main); };
+  $('#va').onclick = () => vehicleDialog(null, x => x && ROUTES.einstellungen(main));
+  $$('[data-ve]').forEach(b => b.onclick = () => vehicleDialog(S.meta.vehicles.find(v => v.id == b.dataset.ve), x => x && ROUTES.einstellungen(main)));
   $$('[data-v]').forEach(b => b.onclick = async () => { if (confirm('Fahrzeug entfernen?')) { await del('/api/vehicles/' + b.dataset.v); ROUTES.einstellungen(main); } });
   $('#logout').onclick = async () => { await post('/api/auth/logout'); renderLogin(); };
   const drawCloud = async () => {
